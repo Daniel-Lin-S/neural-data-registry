@@ -60,17 +60,37 @@ def test_log_path_is_unique_absolute_and_under_ignored_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Create unique absolute logs beneath logs/downloads."""
+    """Create unique logs beneath separate provider invocation folders."""
 
     first = configure_at(monkeypatch, tmp_path)
     second = configure_at(monkeypatch, tmp_path)
 
     assert first.is_absolute()
-    assert first.parent == tmp_path / "logs" / "downloads"
-    assert second.parent == first.parent
+    expected = tmp_path / "logs" / "downloads" / "huggingface"
+    assert first.parent.parent == expected
+    assert second.parent.parent == first.parent.parent
+    assert second.parent != first.parent
     assert second != first
     assert first.is_file()
     assert second.is_file()
+
+
+@pytest.mark.parametrize("provider", ["../escape", "", "/absolute", "a/b"])
+def test_invalid_provider_cannot_escape_log_root(
+    tmp_path: Path,
+    provider: str,
+) -> None:
+    """Reject names that do not represent a single provider directory."""
+    with pytest.raises(ValueError, match="Invalid download provider"):
+        diagnostics.create_log_path(provider, tmp_path)
+
+
+def test_explicit_log_directory_is_preserved(tmp_path: Path) -> None:
+    """Retain the caller-specified directory contract for delegated logs."""
+    directory = tmp_path / "custom"
+    path = diagnostics.create_log_path("zenodo", directory)
+    assert path.parent == directory
+    assert directory.is_dir()
 
 
 def test_existing_log_path_is_reused_without_creating_a_new_file(

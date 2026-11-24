@@ -7,8 +7,8 @@ signals emitted by scripts beneath ``scripts/``.
 
 Output
 ------
-One append-only UTF-8 log per invocation beneath ``logs/downloads`` at the
-repository root. Sensitive headers, credentials, tokens, cookies, and URL
+One append-only UTF-8 log per invocation beneath a provider and invocation
+subdirectory of ``logs/downloads`` at the repository root. Sensitive headers, credentials, tokens, cookies, and URL
 query strings are removed before any value is written.
 """
 
@@ -150,9 +150,15 @@ def create_log_path(
     log_directory: Path | None = None,
 ) -> Path:
     """Create a unique log path in the selected download-log directory."""
-    directory = log_directory or repository_root().joinpath(*LOG_DIRECTORY_PARTS)
-    directory.mkdir(parents=True, exist_ok=True)
+    if re.fullmatch(r"[A-Za-z0-9_-]+", provider) is None:
+        raise ValueError(f"Invalid download provider name: {provider!r}.")
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    if log_directory is None:
+        root = repository_root().joinpath(*LOG_DIRECTORY_PARTS)
+        directory = root / provider / f"{timestamp}-{os.getpid()}"
+    else:
+        directory = log_directory
+    directory.mkdir(parents=True, exist_ok=True)
     return directory / f"{provider}-{timestamp}-{os.getpid()}.log"
 
 
@@ -171,8 +177,8 @@ def configure_diagnostics(
     configuration : Mapping[str, Any]
         Configuration values to sanitize and record.
     log_directory : pathlib.Path, optional
-        Directory for a newly created log file. Defaults to the repository
-        download-log directory.
+        Directory for a newly created log file. Defaults to a provider and
+        invocation subdirectory of the repository download-log directory.
     log_path : pathlib.Path, optional
         Existing absolute regular log file to append to. Mutually exclusive
         with ``log_directory``.

@@ -10,6 +10,8 @@ Anti-example: I asked you to redesign the artifact figures, and you silently des
 
 Before `ingest_local`, `download`, or any future dataset-intake action performs provider/network work, creates an incoming workspace, reads dataset contents, moves files, or records a job, it must check for both canonical-name and canonical-URL/path conflicts. A conflict must abort the action and report the existing dataset and storage path; duplicate datasets must never be processed again. Repeat this check while holding the registry intake lock so concurrent requests cannot bypass it. New intake routes must reuse the shared service preflight rather than implementing their own duplicate handling.
 
+This rule applies to operations using `brainctl`, NOT related to the standalone download scripts in `scripts`.
+
 ### Process lock
 
 If a user is running a download from a url, the same process should NOT be started the same canonical-url/path nor another download with the same canonical-name again by another user.
@@ -26,3 +28,12 @@ Field update:
 ## Documentation rules
 
 For README.md, docstring, and documentations in the codebase, DONT include excessive implementation details for the public interfaces. Details should be written in docstring of the corresponding modules rather than all stacking in a public interface or `README.md`.
+
+
+## Repository structure
+
+Please place files in dedicated modules. 
+
+NEVER stack flat files under the repository root or a module root. Create appropriate modules or submodules (or subfolders). This applies to download logs as well.
+
+If a root / module has over 10 files, then you may need to examine whether breaking into subfolders is required. (this is not hard limit, there are situations where large number of files are required, e.g., in a data root with dozens of mat files belonging to different recordings, no appropriate partition exists)

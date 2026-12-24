@@ -341,6 +341,14 @@ XET_TRANSFER_PATH_MARKERS = (
 )
 NETWORK_MESSAGE_PATTERNS = (
     re.compile(
+        r"\b(?:network (?:error|failure)|http2 error|hyper error)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:client|session|connection pool) (?:has been |is )?closed\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:connection|peer|socket)\b.{0,48}\b(?:aborted|"
         r"closed|error|failed|lost|refused|reset|timed out|"
         r"unreachable)\b",

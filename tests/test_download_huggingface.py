@@ -466,6 +466,16 @@ def test_unlimited_retry_recovers_from_signed_xet_cdn_403(
     )
 
 
+def test_unlimited_retry_recovers_from_closed_client(tmp_path: Path) -> None:
+    """Reproduce the Omni-iEEG HTTPX error after a TLS disconnect."""
+
+    client = httpx.Client(trust_env=False)
+    client.close()
+    with pytest.raises(RuntimeError, match="client has been closed") as exc:
+        client.get("https://example.test/")
+    assert_unlimited_xet_retry_recovers(tmp_path, exc.value)
+
+
 def test_unlimited_retry_recovers_from_httpx_decoding_error(
     tmp_path: Path,
 ) -> None:

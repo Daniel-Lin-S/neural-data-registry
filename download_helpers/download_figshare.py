@@ -53,11 +53,14 @@ from download_http_manifest import (
     validate_download_url,
     validate_relative_path,
 )
-from download_retry import run_with_retries
+from download_retry import (
+    QueuedDownload,
+    create_node_manager,
+    run_with_retries,
+)
 from download_standalone import standalone_download_intake
 from mihomo_ranker import (
     MihomoConfig,
-    MihomoNodeManager,
     load_mihomo_config,
 )
 from neural_data_registry.config import get_settings
@@ -72,7 +75,7 @@ GIB = 1024 ** 3
 
 
 @dataclass(frozen=True)
-class DownloadConfig:
+class DownloadConfig(QueuedDownload):
     """Validated HTTP settings; retry_attempts=0 means unlimited attempts."""
 
     article_id: str
@@ -273,15 +276,10 @@ def run(config: DownloadConfig) -> None:
         diagnostics["mihomo_enabled"] = config.mihomo is not None
         log = configure_diagnostics("figshare", diagnostics)
         print(f"Debug log: {log}", flush=True)
-        node_manager = None
-        if config.mihomo is not None:
-            node_manager = run_with_retries(
-                config, "Mihomo setup",
-                lambda: MihomoNodeManager(
-                    config.mihomo, config.proxy_url,
-                    f"{config.api_base}/articles/{config.article_id}",
-                ),
-            )
+        node_manager = create_node_manager(
+            config, f"{config.api_base}/articles/{config.article_id}"
+        )
+        if node_manager is not None:
             resources.callback(node_manager.close)
         path = root / MANIFEST_NAME
         if path.is_symlink():

@@ -624,7 +624,9 @@ def test_unknown_provider_command_failure_is_retryable(message: str) -> None:
 
     error = downloader.classify_command_failure(["datalad"], 1, message)
 
-    assert isinstance(error, downloader.NetworkCommandError)
+    decision = downloader.classify_download_error(error, "datalad")
+    assert decision.retryable
+    assert decision.category == "unknown"
 
 
 @pytest.mark.parametrize(

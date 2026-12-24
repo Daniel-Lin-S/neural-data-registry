@@ -234,7 +234,14 @@ def test_transient_failure_resumes_snapshot(tmp_path: Path) -> None:
     assert delays == [5.0]
 
 
-def test_retry_exhaustion_is_nonzero_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    (httpx.RemoteProtocolError("incomplete message body"), RuntimeError()),
+)
+def test_retry_exhaustion_is_nonzero_failure(
+    tmp_path: Path,
+    failure: Exception,
+) -> None:
     """Raise a clear terminal error after all transient retries fail."""
 
     config = make_config(tmp_path, retry_attempts=3)
@@ -242,7 +249,7 @@ def test_retry_exhaustion_is_nonzero_failure(tmp_path: Path) -> None:
 
     def snapshot_fn(**kwargs: Any) -> str:
         del kwargs
-        raise httpx.RemoteProtocolError("incomplete message body")
+        raise failure
 
     with pytest.raises(RuntimeError, match="failed after 3 attempts"):
         downloader.download_with_retries(
@@ -474,6 +481,44 @@ def test_unlimited_retry_recovers_from_closed_client(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="client has been closed") as exc:
         client.get("https://example.test/")
     assert_unlimited_xet_retry_recovers(tmp_path, exc.value)
+
+
+def test_repeated_unknown_failure_returns_stop_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify the service exit status with unlimited network attempts."""
+
+    config = replace(
+        make_config(tmp_path, retry_attempts=0),
+        retry_base_delay=0.001,
+        retry_max_delay=0.001,
+    )
+    attempts = 0
+
+    def fail_snapshot(*_args: object) -> str:
+        """Fail without providing evidence of a transport problem."""
+
+        nonlocal attempts
+        attempts += 1
+        if attempts > 5:
+            raise AssertionError("unexpected sixth snapshot attempt")
+        raise RuntimeError("opaque provider failure")
+
+    monkeypatch.setattr(
+        downloader, "load_config_from_environment", lambda: config
+    )
+    monkeypatch.setattr(
+        downloader, "configure_diagnostics", lambda *_: tmp_path / "log"
+    )
+    monkeypatch.setattr(downloader, "configure_http_client", lambda _: None)
+    monkeypatch.setattr(downloader, "get_token", lambda: None)
+    monkeypatch.setattr(downloader, "call_snapshot", fail_snapshot)
+
+    assert downloader.main() == 1
+    assert attempts == 5
+    assert "queue stopped after 5 identical" in capsys.readouterr().err
 
 
 def test_unlimited_retry_recovers_from_httpx_decoding_error(

@@ -34,6 +34,8 @@ from download_diagnostics import (
     log_exception,
 )
 from download_retry import (
+    QueuedDownload,
+    create_node_manager,
     is_retryable_download_error,  # noqa: F401
     retry_delay,  # noqa: F401
     run_with_retries,
@@ -64,7 +66,7 @@ class IncompleteSnapshotVerificationError(ConnectionError):
 
 
 @dataclass(frozen=True)
-class DownloadConfig:
+class DownloadConfig(QueuedDownload):
     """Store validated download configuration.
 
     Parameters
@@ -635,19 +637,11 @@ def run(config: DownloadConfig) -> None:
     token = get_token()
     print(f"Authentication: {authentication_status(token)}")
 
-    node_manager = None
-    if config.mihomo is not None:
-        if config.proxy_url is None:
-            raise ValueError("Mihomo ranking requires a proxy URL.")
-        request_headers = {}
-        if token:
-            request_headers["Authorization"] = f"Bearer {token}"
-        node_manager = MihomoNodeManager(
-            config.mihomo,
-            config.proxy_url,
-            repository_probe_url(config.endpoint, config.repo_id),
-            request_headers,
-        )
+    node_manager = create_node_manager(
+        config,
+        repository_probe_url(config.endpoint, config.repo_id),
+        {"Authorization": f"Bearer {token}"} if token else None,
+    )
 
     try:
         if config.dry_run:

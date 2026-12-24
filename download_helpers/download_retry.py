@@ -8,9 +8,10 @@ transport name. Retry-delay calculation accepts any configuration object with
 
 Output
 ------
-Failures are classified as terminal, rate-limited, server-side, network, or
-Mihomo availability errors. Retry decisions state whether a node should be
-rotated and preserve a valid HTTP ``Retry-After`` delay.
+Unrecognized transfer failures retry until the same exception type and
+message occur five times in five minutes within one download queue.
+Explicit permanent failures stop the operation. Retry decisions also control
+node rotation and preserve a valid HTTP ``Retry-After`` delay.
 """
 
 from __future__ import annotations
@@ -18,23 +19,35 @@ from __future__ import annotations
 import builtins
 import errno
 import http.client
+import json
 import math
 import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.error
+from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Protocol, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
-from download_diagnostics import log_event, log_exception
-from mihomo_ranker import MihomoUnavailableError
+from download_diagnostics import (
+    diagnostic_text,
+    log_event,
+    log_exception,
+    sanitize_text,
+)
+from mihomo_ranker import (
+    MihomoConfig,
+    MihomoNodeManager,
+    MihomoUnavailableError,
+)
 
 HTTP_STATUS_PATTERNS = (
     re.compile(
@@ -74,6 +87,8 @@ HTTP_STATUS_PATTERNS = (
 )
 HTTP_URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 MAX_FAILURE_SIGNATURES = 128
+UNKNOWN_FAILURE_LIMIT = 5
+UNKNOWN_WINDOW_SECONDS = 300
 PROXY_HTTP_STATUS_PATTERN = re.compile(
     r"^\s*(407)(?:\s.*)?$",
     re.IGNORECASE,
@@ -108,6 +123,8 @@ TERMINAL_ERROR_MARKERS = (
     "invalid token",
     "invalid username/password",
     "invalid url",
+    "malformed url",
+    "wrong url",
     "no appropriate subjectaltname fields were found",
     "no host given",
     "no space left on device",
@@ -127,6 +144,7 @@ TERMINAL_ERROR_MARKERS = (
     "proxy authentication required",
     "requested username/password from proxy server",
     "read-only file system",
+    "request validation failed",
     "record not found",
     "repository not found",
     "revision not found",
@@ -161,15 +179,19 @@ TERMINAL_LOCAL_ERRNOS = frozenset(
         "EDQUOT",
         "EEXIST",
         "EFBIG",
+        "EIO",
+        "EISDIR",
+        "ELOOP",
         "EMFILE",
         "ENAMETOOLONG",
         "ENFILE",
         "ENOENT",
         "ENOSPC",
         "ENOTDIR",
+        "ENOTEMPTY",
         "EPERM",
         "EROFS",
-        "EISDIR",
+        "EXDEV",
     )
     if (code := getattr(errno, name, None)) is not None
 )
@@ -430,12 +452,100 @@ class TerminalDownloadError(RuntimeError):
     """Represent a deterministic failure that retries cannot resolve."""
 
 
+class QueueStoppedError(TerminalDownloadError):
+    """Signal that this dataset must not start more transfer attempts."""
+
+
+UnknownKey = tuple[type[Exception], str]
+
+
+class RetryQueue:
+    """Share a rolling failure window and stop signal across file workers."""
+
+    def __init__(self) -> None:
+        """Create an independent queue for one dataset invocation."""
+
+        self.stopped = threading.Event()
+        self._lock = threading.Lock()
+        self._recent: deque[tuple[float, UnknownKey]] = deque()
+        self._counts: Counter[UnknownKey] = Counter()
+        self._reason = ""
+
+    def check_running(self) -> None:
+        """Raise QueueStoppedError before another queued attempt starts."""
+
+        if self.stopped.is_set():
+            raise QueueStoppedError(self._reason)
+
+    def stop_for_permanent_error(self, error: Exception) -> None:
+        """Wake waiting workers when another file cannot be completed."""
+
+        with self._lock:
+            if not self.stopped.is_set():
+                self._reason = (
+                    f"Download queue stopped on {type(error).__name__}: "
+                    f"{sanitize_text(error)}"
+                )
+                self.stopped.set()
+
+    def record_unknown(self, error: Exception) -> None:
+        """Count matching failures across operations, including parallel ones.
+
+        Parameters
+        ----------
+        error : Exception
+            Unclassified exception. Only its type and message are retained.
+
+        Raises
+        ------
+        QueueStoppedError
+            The rolling limit was reached or a peer already stopped the queue.
+        """
+
+        key = type(error), diagnostic_text(error)
+        with self._lock:
+            self.check_running()
+            now = time.monotonic()
+            cutoff = now - UNKNOWN_WINDOW_SECONDS
+            while self._recent and self._recent[0][0] < cutoff:
+                _, expired = self._recent.popleft()
+                self._counts[expired] -= 1
+                if not self._counts[expired]:
+                    del self._counts[expired]
+            self._recent.append((now, key))
+            self._counts[key] += 1
+            if self._counts[key] >= UNKNOWN_FAILURE_LIMIT:
+                self._reason = (
+                    f"Download queue stopped after {UNKNOWN_FAILURE_LIMIT} "
+                    f"identical unknown failures in {UNKNOWN_WINDOW_SECONDS} "
+                    f"seconds: {type(error).__name__}: {sanitize_text(key[1])}"
+                )
+                self.stopped.set()
+                raise QueueStoppedError(self._reason) from error
+
+
+@dataclass(frozen=True)
+class QueuedDownload:
+    """Bind retry state to a single provider configuration and its workers."""
+
+    retry_queue: RetryQueue = field(
+        default_factory=RetryQueue, init=False, repr=False, compare=False
+    )
+
+
 class RetryConfig(Protocol):
     """Describe the configuration fields needed for retry execution."""
 
     retry_attempts: int
     retry_base_delay: float
     retry_max_delay: float
+
+
+class ProxyRetryConfig(RetryConfig, Protocol):
+    """Describe optional ranked proxy access for a download."""
+
+    mihomo: MihomoConfig | None
+    proxy_url: str | None
 
 
 class NodeManager(Protocol):
@@ -478,12 +588,9 @@ def safe_attribute(value: object, name: str) -> object | None:
 
 
 def safe_message(error: BaseException) -> str:
-    """Return a lowercase exception message without raising another error."""
+    """Normalize a third-party message for case-insensitive classification."""
 
-    try:
-        return str(error).lower()
-    except Exception:  # noqa: BLE001
-        return ""
+    return diagnostic_text(error).lower()
 
 
 def qualified_mro_names(error: BaseException) -> frozenset[str]:
@@ -940,6 +1047,8 @@ def is_root_terminal_message(error: BaseException) -> bool:
 def is_explicit_terminal_error(error: BaseException) -> bool:
     """Return whether an exception is deterministic local failure."""
 
+    if not isinstance(error, Exception):
+        return True
     if is_provider_wrapper_type(error):
         return False
     if isinstance(error, TerminalDownloadError):
@@ -1104,7 +1213,21 @@ def classify_download_error(
     error: BaseException,
     transport: str,
 ) -> RetryDecision:
-    """Classify chained failures and whether node rotation is appropriate."""
+    """Decide whether to retry a failure inside a transfer operation.
+
+    Parameters
+    ----------
+    error : BaseException
+        Provider, transport, or node preparation failure.
+    transport : str
+        Transport used for the operation.
+
+    Returns
+    -------
+    RetryDecision
+        Unknown provider exceptions use backoff without node rotation.
+        Interrupts and known permanent errors take precedence.
+    """
 
     chain = exception_chain(error)
     if any(is_explicit_terminal_error(item) for item in chain):
@@ -1117,6 +1240,7 @@ def classify_download_error(
     roots = root_failures(error)
     if any(
         isinstance(item, ROOT_PROGRAMMING_ERROR_TYPES)
+        and not isinstance(item, json.JSONDecodeError)
         and not is_wrapped_requests_invalid_header(item)
         for item in roots
     ):
@@ -1174,23 +1298,6 @@ def classify_download_error(
             "network",
             reason="network_exception",
         )
-    if any(is_provider_wrapper_type(item) for item in chain):
-        return RetryDecision(
-            True,
-            True,
-            "network",
-            reason="provider_wrapper",
-        )
-    if any(
-        is_xet_transfer_envelope(item, transport)
-        for item in chain
-    ):
-        return RetryDecision(
-            True,
-            True,
-            "network",
-            reason="xet_transfer_wrapper",
-        )
     if transport in {"http", "xet", "datalad"} and any(
         is_network_error_message(item) for item in chain
     ):
@@ -1200,12 +1307,7 @@ def classify_download_error(
             "network",
             reason="transport_message",
         )
-    return RetryDecision(
-        False,
-        False,
-        "terminal",
-        reason="unknown_error",
-    )
+    return RetryDecision(True, False, "unknown", reason="unknown_error")
 
 
 def is_retryable_download_error(
@@ -1271,6 +1373,7 @@ def run_with_retries(
         Value returned by ``callback``.
     """
 
+    queue = getattr(config, "retry_queue", None) or RetryQueue()
     attempt = 1
     consecutive_server_failures = 0
     failure_counts: dict[
@@ -1278,10 +1381,12 @@ def run_with_retries(
         int,
     ] = {}
     while config.retry_attempts == 0 or attempt <= config.retry_attempts:
+        queue.check_running()
         try:
             if node_manager is not None:
                 selected_node = node_manager.prepare_attempt()
                 log_event("mihomo_attempt_prepared", node=selected_node)
+                queue.check_running()
             log_event(
                 "download_attempt_started",
                 attempt=attempt,
@@ -1300,14 +1405,18 @@ def run_with_retries(
                 failure_counts,
             )
             if not decision.retryable:
+                queue.stop_for_permanent_error(error)
                 raise
+            if decision.category == "unknown":
+                queue.record_unknown(error)
             if (
                 config.retry_attempts > 0
                 and attempt == config.retry_attempts
             ):
                 raise RuntimeError(
                     f"{operation} failed after {attempt} attempts; "
-                    f"last error was {type(error).__name__}: {error}"
+                    f"last error was {type(error).__name__}: "
+                    f"{sanitize_text(error)}"
                 ) from error
 
             if before_retry is not None:
@@ -1327,7 +1436,7 @@ def run_with_retries(
                     print(
                         "WARNING: Mihomo failover preparation failed with "
                         f"{type(failover_error).__name__}: "
-                        f"{failover_error}",
+                        f"{sanitize_text(failover_error)}",
                         file=sys.stderr,
                     )
 
@@ -1358,7 +1467,7 @@ def run_with_retries(
             print(
                 f"WARNING: {operation} attempt {attempt} of "
                 f"{attempt_limit} failed with "
-                f"{type(error).__name__}: {error}",
+                f"{type(error).__name__}: {sanitize_text(error)}",
                 file=sys.stderr,
             )
             print(
@@ -1366,7 +1475,47 @@ def run_with_retries(
                 "partial files.",
                 file=sys.stderr,
             )
-            sleep_fn(delay)
+            if sleep_fn is time.sleep:
+                queue.stopped.wait(delay)
+            else:
+                sleep_fn(delay)
             attempt += 1
 
     raise RuntimeError("retry loop ended without a result.")
+
+
+def create_node_manager(
+    config: ProxyRetryConfig,
+    probe_url: str,
+    request_headers: dict[str, str] | None = None,
+) -> MihomoNodeManager | None:
+    """Retry selector discovery before a manager is available for failover.
+
+    Parameters
+    ----------
+    config : ProxyRetryConfig
+        Provider retry and proxy settings.
+    probe_url : str
+        Provider endpoint used to check the selected route.
+    request_headers : dict of str to str or None, optional
+        Provider authentication headers, default None.
+
+    Returns
+    -------
+    MihomoNodeManager or None
+        Manager owned by the caller, or None when ranking is disabled.
+    """
+
+    mihomo = config.mihomo
+    if mihomo is None:
+        return None
+    proxy_url = config.proxy_url
+    if proxy_url is None:
+        raise ValueError("Mihomo ranking requires a proxy URL.")
+    return run_with_retries(
+        config,
+        "Mihomo setup",
+        lambda: MihomoNodeManager(
+            mihomo, proxy_url, probe_url, request_headers
+        ),
+    )

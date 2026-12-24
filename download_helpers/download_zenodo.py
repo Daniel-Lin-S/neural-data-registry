@@ -41,7 +41,11 @@ from download_http_manifest import (
     validate_download_url,
     validate_relative_path,
 )
-from download_retry import run_with_retries
+from download_retry import (
+    QueuedDownload,
+    create_node_manager,
+    run_with_retries,
+)
 from mihomo_ranker import (
     MihomoConfig,
     MihomoNodeManager,
@@ -54,7 +58,7 @@ ClientFactory = Callable[[], httpx.Client]
 
 
 @dataclass(frozen=True)
-class DownloadConfig:
+class DownloadConfig(QueuedDownload):
     """Store validated Zenodo download configuration.
 
     Parameters
@@ -352,23 +356,6 @@ def collect_manifest(
     )
 
 
-def create_node_manager(
-    config: DownloadConfig,
-) -> MihomoNodeManager | None:
-    """Create the optional shared Mihomo ranking manager."""
-
-    if config.mihomo is None:
-        return None
-    if config.proxy_url is None:
-        raise ValueError("Mihomo ranking requires a proxy URL.")
-    return MihomoNodeManager(
-        config.mihomo,
-        config.proxy_url,
-        record_url(config),
-        request_headers(config.token),
-    )
-
-
 def authentication_status(token: str | None) -> str:
     """Describe Zenodo authentication without exposing token material."""
 
@@ -382,7 +369,9 @@ def run(config: DownloadConfig) -> None:
         f"Authentication: {authentication_status(config.token)}",
         flush=True,
     )
-    node_manager = create_node_manager(config)
+    node_manager = create_node_manager(
+        config, record_url(config), request_headers(config.token)
+    )
     factory = lambda: create_client(config)
     try:
         manifest = collect_manifest(config, node_manager, factory)

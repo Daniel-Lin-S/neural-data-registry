@@ -40,11 +40,13 @@ from download_diagnostics import (
     sanitize_text,
 )
 from download_retry import (
+    QueuedDownload,
     TerminalDownloadError,
     classify_download_error,
+    create_node_manager,
     run_with_retries,
 )
-from mihomo_ranker import MihomoConfig, MihomoNodeManager
+from mihomo_ranker import MihomoConfig
 
 DEFAULT_MIHOMO_PROBE_TIMEOUT = 8.0
 MINIMUM_STALL_PROGRESS = "1KB"
@@ -120,6 +122,7 @@ TERMINAL_COMMAND_MARKERS = (
     "unsupported option",
     "url using bad/illegal format",
     "usage:",
+    "valueerror:",
     "zerodivisionerror:",
 )
 
@@ -130,8 +133,8 @@ class IncompleteCloneError(FileExistsError):
     """Represent an invocation-owned clone that is not yet reusable."""
 
 
-class NetworkCommandError(ConnectionError):
-    """Represent a retryable DataLad or git-annex transfer failure."""
+class NetworkCommandError(RuntimeError):
+    """Keep command diagnostics for classification without assuming a cause."""
 
 
 @dataclass(frozen=True)
@@ -143,7 +146,7 @@ class RepositoryReference:
 
 
 @dataclass(frozen=True)
-class DownloadConfig:
+class DownloadConfig(QueuedDownload):
     """Store validated OpenNeuro download configuration.
 
     Parameters
@@ -736,14 +739,14 @@ def rename_without_replacement(source: Path, destination: Path) -> None:
         source.rename(destination)
         return
     if not sys.platform.startswith("linux"):
-        raise RuntimeError(
+        raise TerminalDownloadError(
             "atomic no-clobber clone promotion is unsupported on "
             f"platform {sys.platform!r}."
         )
     libc = ctypes.CDLL(None, use_errno=True)
     rename_at_two = getattr(libc, "renameat2", None)
     if rename_at_two is None:
-        raise RuntimeError(
+        raise TerminalDownloadError(
             "the system C library does not provide atomic no-clobber "
             "clone promotion."
         )
@@ -924,23 +927,6 @@ def retrieve_and_verify_content_once(
         )
 
 
-def create_node_manager(
-    config: DownloadConfig,
-) -> MihomoNodeManager | None:
-    """Create the optional shared Mihomo ranking manager."""
-
-    if config.mihomo is None:
-        return None
-    if config.proxy_url is None:
-        raise ValueError("Mihomo ranking requires a proxy URL.")
-    return MihomoNodeManager(
-        config.mihomo,
-        config.proxy_url,
-        repository_url(config),
-        {},
-    )
-
-
 def print_dry_run(config: DownloadConfig) -> None:
     """Describe locally discoverable pending OpenNeuro work."""
 
@@ -975,7 +961,7 @@ def run(
     workspace = create_clone_workspace(config)
     node_manager = None
     try:
-        node_manager = create_node_manager(config)
+        node_manager = create_node_manager(config, repository_url(config))
         run_with_retries(
             config,
             "OpenNeuro repository clone",

@@ -51,7 +51,11 @@ from download_http_manifest import (
 from download_http_manifest import (
     download_manifest as download_http_manifest,
 )
-from download_retry import run_with_retries
+from download_retry import (
+    QueuedDownload,
+    create_node_manager,
+    run_with_retries,
+)
 from mihomo_ranker import MihomoConfig, MihomoNodeManager
 
 DEFAULT_PAGE_SIZE = 100
@@ -83,7 +87,7 @@ class OSFFile:
 
 
 @dataclass(frozen=True)
-class DownloadConfig:
+class DownloadConfig(QueuedDownload):
     """Store validated OSF download configuration.
 
     Parameters
@@ -580,21 +584,6 @@ def authentication_status(token: str | None) -> str:
     return "not configured"
 
 
-def create_node_manager(config: DownloadConfig) -> MihomoNodeManager | None:
-    """Create the optional shared Mihomo ranking manager."""
-
-    if config.mihomo is None:
-        return None
-    if config.proxy_url is None:
-        raise ValueError("Mihomo ranking requires a proxy URL.")
-    return MihomoNodeManager(
-        config.mihomo,
-        config.proxy_url,
-        project_probe_url(config),
-        request_headers(config.token),
-    )
-
-
 def run(config: DownloadConfig) -> None:
     """Execute the configured OSF manifest inspection or download."""
 
@@ -602,7 +591,9 @@ def run(config: DownloadConfig) -> None:
         f"Authentication: {authentication_status(config.token)}",
         flush=True,
     )
-    node_manager = create_node_manager(config)
+    node_manager = create_node_manager(
+        config, project_probe_url(config), request_headers(config.token)
+    )
     try:
         manifest = collect_manifest(config, node_manager)
         if config.dry_run:

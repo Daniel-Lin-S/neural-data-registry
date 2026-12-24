@@ -234,7 +234,7 @@ def download_file_once(
         )
     offset = temporary.stat().st_size if temporary.exists() else 0
     if offset > record.size:
-        raise OSError(
+        raise FileExistsError(
             f"partial file {temporary} has {offset} bytes; expected at most "
             f"{record.size}. Move it aside before downloading."
         )
@@ -242,7 +242,7 @@ def download_file_once(
         if record.checksum is not None:
             actual_checksum = calculate_checksum(temporary, record.checksum)
             if actual_checksum != record.checksum:
-                raise OSError(
+                raise FileExistsError(
                     f"partial file {temporary} has checksum "
                     f"{actual_checksum}; expected {record.checksum}."
                 )

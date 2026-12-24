@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -134,6 +135,42 @@ def test_unlimited_retry_and_resume(config, monkeypatch) -> None:
     assert max(delays) <= config.retry_max_delay
     download_file(config, record, None, factory, "Figshare")
     assert len(calls) == 13
+
+
+def test_unknown_failures_stop_parallel_manifest(
+    config: figshare.DownloadConfig,
+) -> None:
+    """Stop the manifest before queued files start, across five workers."""
+
+    workers = 5
+    config = replace(config, max_workers=workers)
+    barrier = threading.Barrier(workers, timeout=5)
+    calls: list[str] = []
+    record = figshare.parse_manifest(payload())[0]
+    manifest = [
+        replace(record, relative_path=f"file-{index}.mat")
+        for index in range(workers * 2)
+    ]
+
+    def fail(request: httpx.Request) -> httpx.Response:
+        """Force one matching exception on each worker."""
+
+        calls.append(str(request.url))
+        if len(calls) > workers:
+            raise AssertionError("started a queued file after the stop")
+        barrier.wait()
+        raise RuntimeError("unexpected provider state")
+
+    def factory() -> httpx.Client:
+        """Build offline clients sharing the synchronized failure."""
+
+        return httpx.Client(transport=httpx.MockTransport(fail))
+
+    with pytest.raises(download_retry.QueueStoppedError, match="5 identical"):
+        download_http_manifest.download_manifest(
+            config, manifest, None, factory, "Figshare"
+        )
+    assert len(calls) == workers
 
 
 def test_server_ignoring_range(config) -> None:
@@ -326,7 +363,9 @@ def test_mihomo_lifecycle_and_retry_wiring(
         def close(self):
             events.append("close")
 
-    monkeypatch.setattr(figshare, "MihomoNodeManager", lambda *args: Manager())
+    monkeypatch.setattr(
+        download_retry, "MihomoNodeManager", lambda *args: Manager()
+    )
     attempts = []
 
     def handler(request):
@@ -342,10 +381,15 @@ def test_mihomo_lifecycle_and_retry_wiring(
 
     monkeypatch.setattr(figshare, "create_client", lambda config:
         httpx.Client(transport=httpx.MockTransport(handler)))
-    config = replace(config, retry_base_delay=0.001, mihomo=MihomoConfig(
-        "http://127.0.0.1:9091", "download", "0.1倍",
-        "https://example.com/file", 8.0, "test-secret", True,
-    ))
+    config = replace(
+        config,
+        proxy_url="http://127.0.0.1:18409",
+        retry_base_delay=0.001,
+        mihomo=MihomoConfig(
+            "http://127.0.0.1:9091", "download", "0.1倍",
+            "https://example.com/file", 8.0, "test-secret", True,
+        ),
+    )
     if invalid_metadata:
         with pytest.raises(ValueError, match="version"):
             figshare.run(config)

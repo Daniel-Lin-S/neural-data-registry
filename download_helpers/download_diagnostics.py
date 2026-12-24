@@ -102,10 +102,19 @@ def sanitize_url(value: str) -> str:
     return urlunsplit((parsed.scheme, hostname, parsed.path, "", ""))
 
 
+def diagnostic_text(value: Any) -> str:
+    """Read a provider value even when its string conversion is broken."""
+
+    try:
+        return str(value)
+    except Exception:  # noqa: BLE001
+        return f"<unprintable {type(value).__name__}>"
+
+
 def sanitize_text(value: Any) -> str:
     """Return one diagnostic value with likely credentials removed."""
 
-    text = str(value)
+    text = diagnostic_text(value)
     text = SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2<redacted>", text)
     text = BEARER_PATTERN.sub("Bearer <redacted>", text)
     return URL_PATTERN.sub(

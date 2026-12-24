@@ -6,6 +6,7 @@ import builtins
 import errno
 import http.client
 import importlib.util
+import json
 import socket
 import ssl
 import sys
@@ -389,10 +390,13 @@ def test_network_errno_is_retried(error_number: int) -> None:
     (
         errno.EACCES,
         errno.EEXIST,
+        errno.EIO,
+        errno.ELOOP,
         errno.ENOENT,
         errno.ENOSPC,
         errno.ENOTDIR,
         errno.EROFS,
+        errno.EXDEV,
     ),
 )
 def test_filesystem_errno_is_terminal(error_number: int) -> None:
@@ -439,16 +443,16 @@ def test_nested_programming_error_does_not_mask_decoding() -> None:
     assert_network(error, "xet")
 
 
-def test_future_xet_transfer_envelope_is_network() -> None:
-    """Retry new native-Xet details inside a known transfer task."""
+def test_future_xet_transfer_envelope_is_unknown() -> None:
+    """An opaque Xet task alone does not establish a network cause."""
 
     error = RuntimeError(
         XET_ENVELOPE + "future transport implementation detail"
     )
     decision = retry.classify_download_error(error, "xet")
 
-    assert_network(error, "xet")
-    assert decision.reason == "xet_transfer_wrapper"
+    assert decision.retryable
+    assert decision.category == "unknown"
 
 
 @pytest.mark.parametrize(
@@ -546,15 +550,140 @@ class HostileError(RuntimeError):
         raise RuntimeError("message unavailable")
 
 
-def test_malformed_exception_attributes_are_total() -> None:
-    """Never fail while deciding how to handle a third-party error."""
+@pytest.mark.parametrize("transport", ("http", "xet", "datalad"))
+@pytest.mark.parametrize("error", (HostileError(), Exception("opaque")))
+def test_unknown_transfer_failure_recovers(
+    transport: str,
+    error: Exception,
+) -> None:
+    """Retry unfamiliar provider errors even with broken diagnostics."""
 
-    error = HostileError()
-    decision = retry.classify_download_error(error, "http")
-
-    assert not decision.retryable
-    assert decision.category == "terminal"
+    decision = retry.classify_download_error(error, transport)
+    assert decision.retryable
+    assert not decision.rotate_node
+    assert decision.category == "unknown"
     assert decision.reason == "unknown_error"
+    config = SimpleNamespace(
+        retry_attempts=0,
+        retry_base_delay=1.0,
+        retry_max_delay=2.0,
+    )
+    delays: list[float] = []
+
+    def transfer() -> str:
+        """Succeed only after backoff."""
+        if not delays:
+            raise error
+        return "complete"
+
+    assert retry.run_with_retries(
+        config,
+        "test transfer",
+        transfer,
+        transport=transport,
+        sleep_fn=delays.append,
+    ) == "complete"
+    assert delays == [1.0]
+
+
+def test_truncated_remote_json_is_retryable() -> None:
+    """Do not confuse incomplete response JSON with invalid arguments."""
+
+    response = httpx.Response(200, content=b'{"data":')
+    with pytest.raises(json.JSONDecodeError) as raised:
+        response.json()
+    decision = retry.classify_download_error(raised.value, "http")
+    assert decision.retryable
+    assert decision.category == "unknown"
+
+
+def test_unknown_window_expires_and_matches_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Match exact types and case-sensitive messages across a moving window."""
+
+    now = 0.0
+    monkeypatch.setattr(retry.time, "monotonic", lambda: now)
+    queue = retry.RetryQueue()
+    queue.record_unknown(RuntimeError("A"))
+    now = 1.0
+    for _ in range(3):
+        queue.record_unknown(RuntimeError("A"))
+    queue.record_unknown(Exception("A"))
+    queue.record_unknown(RuntimeError("a"))
+    now = 301.0
+    queue.record_unknown(RuntimeError("A"))
+    with pytest.raises(retry.QueueStoppedError, match="5 identical"):
+        queue.record_unknown(RuntimeError("A"))
+    assert queue.stopped.is_set()
+
+
+def test_unknown_limit_spans_operations_and_isolates_datasets() -> None:
+    """A fifth match blocks only that download, including subsequent work."""
+
+    config = SimpleNamespace(
+        retry_attempts=0,
+        retry_base_delay=1.0,
+        retry_max_delay=2.0,
+        retry_queue=retry.RetryQueue(),
+    )
+    delays: list[float] = []
+    failures = iter(
+        [RuntimeError("opaque")] * 4
+        + [None, httpx.ReadError("opaque"), RuntimeError("opaque")]
+    )
+
+    def transfer() -> None:
+        """Interleave unknown errors with success and a known read error."""
+
+        error = next(failures)
+        if error is not None:
+            raise error
+
+    def attempt(operation: str) -> None:
+        """Use the same queue across operations without sleeping."""
+
+        retry.run_with_retries(
+            config, operation, transfer, sleep_fn=delays.append
+        )
+
+    attempt("manifest")
+    with pytest.raises(retry.QueueStoppedError, match="300 seconds"):
+        attempt("file")
+    assert len(delays) == 5
+    with pytest.raises(retry.QueueStoppedError):
+        attempt("next file")
+    other = SimpleNamespace(**vars(config))
+    other.retry_queue = retry.RetryQueue()
+    assert retry.run_with_retries(other, "file", lambda: True)
+
+
+def test_proxy_discovery_retries_before_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recover from a controller disconnect before selecting a node."""
+
+    config = SimpleNamespace(
+        mihomo=object(),
+        proxy_url="http://127.0.0.1:18409",
+        retry_attempts=2,
+        retry_base_delay=0.001,
+        retry_max_delay=0.001,
+    )
+    manager = object()
+    attempts: list[tuple[object, ...]] = []
+
+    def discover(*args: object) -> object:
+        """Simulate a controller outage on the first discovery."""
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise httpx.ReadError("controller disconnected")
+        return manager
+
+    monkeypatch.setattr(retry, "MihomoNodeManager", discover)
+    assert retry.create_node_manager(config, str(request().url)) is manager
+    assert len(attempts) == 2
+    assert attempts[0] == attempts[1]
 
 
 def test_exception_cycle_is_total() -> None:
@@ -565,7 +694,7 @@ def test_exception_cycle_is_total() -> None:
 
     decision = retry.classify_download_error(error, "http")
 
-    assert not decision.retryable
+    assert decision.retryable
     assert decision.reason == "unknown_error"
 
 
@@ -573,11 +702,15 @@ def test_exception_cycle_is_total() -> None:
     "error",
     (
         OSError(errno.ENOSPC, "no space left on device"),
+        ValueError("invalid configuration"),
+        httpx.InvalidURL("malformed endpoint"),
         status_error(404),
+        KeyboardInterrupt(),
+        SystemExit(),
     ),
 )
 def test_unlimited_setting_stops_on_terminal_failure(
-    error: Exception,
+    error: BaseException,
 ) -> None:
     """Do not loop on terminal failures when retries are unlimited."""
 
@@ -870,7 +1003,7 @@ def test_request_validation_message_is_terminal() -> None:
     decision = retry.classify_download_error(error, "http")
 
     assert not decision.retryable
-    assert decision.reason == "unknown_error"
+    assert decision.reason == "terminal_message"
 
 
 def test_nested_memory_error_overrides_transfer_wrapper() -> None:
@@ -1013,8 +1146,8 @@ def test_opaque_xet_download_error_is_retryable() -> None:
     )
     decision = retry.classify_download_error(error, "xet")
 
-    assert_network(error, "xet")
-    assert decision.reason == "provider_wrapper"
+    assert decision.retryable
+    assert decision.category == "unknown"
 
 
 @pytest.mark.parametrize(

@@ -48,6 +48,18 @@ pip install -e '.[download,dev]'
 ```
 The `download` extra installs both DataLad and `git-annex` (`>=10.20230126`).
 
+## Standalone download retries
+
+Use `--retry-attempts 0` for unlimited retries on network failures.
+A positive limit includes the initial attempt. The shared helper stops
+on clear permanent errors such as rejected credentials, invalid paths,
+full disks, and checksum mismatches. Ctrl-C interrupts retries.
+
+If the cause is unclear, the fifth failure with the same exception type
+and exact message in a rolling five-minute window stops that dataset's
+queue. The count spans files and workers in one invocation. Other datasets
+are unaffected. Re-running the command starts a fresh window.
+
 ## Hugging Face dataset downloads
 
 Install the Hub client and its chunked Xet transport in the download
@@ -71,8 +83,7 @@ retry delay are operational defaults:
 Authentication is inherited from `HF_TOKEN` or `hf auth login`. Re-running
 the same command against the same destination reuses completed and partial
 files. Use `--transport http` for the TLS 1.2 HTTP path, `--dry-run` to inspect
-pending files, or `--retry-attempts 0` to retry transient failures until
-Ctrl-C.
+pending files, or `--retry-attempts 0` for unlimited retries.
 
 For unstable Mihomo routes, the downloader can rank a selector by repeated
 HTTPS success, bounded throughput, and latency. Supplying

@@ -277,6 +277,13 @@ def test_manifest_walks_folders_and_pagination(tmp_path: Path) -> None:
         "sub-01/data.bin",
     ]
 
+    selected = downloader.collect_manifest_once(
+        replace(config, folder="sub-01"), client_factory(handler)
+    )
+    assert [record.relative_path for record in selected] == [
+        "sub-01/data.bin"
+    ]
+
 
 def test_transient_incomplete_file_resumes(tmp_path: Path) -> None:
     """Retry a truncated body using the retained partial-file offset."""

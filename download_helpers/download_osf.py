@@ -116,6 +116,8 @@ class DownloadConfig(QueuedDownload):
         Explicit HTTPX proxy URL, optional.
     token : str or None
         OSF personal access token, optional.
+    folder : str or None, optional
+        Top-level folder to retain, default None selects all folders.
     mihomo : MihomoConfig or None
         Mihomo ranking configuration, optional.
     """
@@ -133,6 +135,7 @@ class DownloadConfig(QueuedDownload):
     proxy_url: str | None
     token: str | None
     mihomo: MihomoConfig | None
+    folder: str | None = None
 
 
 def optional_environment(name: str) -> str | None:
@@ -222,6 +225,7 @@ def load_config_from_environment() -> DownloadConfig:
         project_id=parse_project_id(os.environ["DOWNLOAD_PROJECT"]),
         destination=os.environ["DOWNLOAD_DEST"],
         api_base=os.environ["DOWNLOAD_ENDPOINT"].rstrip("/"),
+        folder=optional_environment("DOWNLOAD_FOLDER"),
         storage=os.environ["DOWNLOAD_STORAGE"],
         max_workers=int(os.environ["DOWNLOAD_MAX_WORKERS"]),
         timeout=float(os.environ["DOWNLOAD_TIMEOUT"]),
@@ -252,6 +256,12 @@ def validate_config(config: DownloadConfig) -> None:
         raise ValueError(
             "expected an HTTP or HTTPS OSF API base URL, but got "
             f"{config.api_base!r}."
+        )
+    if config.folder is not None and (
+        "/" in config.folder or config.folder in {"", ".", ".."}
+    ):
+        raise ValueError(
+            f"Expected one OSF top-level folder, got {config.folder!r}"
         )
     if not OSF_PROJECT_ID_PATTERN.fullmatch(config.storage):
         raise ValueError(
@@ -478,6 +488,18 @@ def collect_manifest_once(
                     raise TypeError(
                         "expected every OSF entry to contain attributes."
                     )
+                if config.folder:
+                    path = validate_relative_path(
+                        attributes.get("materialized_path")
+                    )
+                    if path != config.folder and not path.startswith(
+                        config.folder + "/"
+                    ):
+                        continue
+                    if path == config.folder and attributes.get(
+                        "kind"
+                    ) != "folder":
+                        raise ValueError(f"Expected a folder at {path!r}.")
                 kind = attributes.get("kind")
                 if kind == "file":
                     record = file_from_entry(raw_entry)
@@ -632,6 +654,7 @@ def diagnostic_configuration(config: DownloadConfig) -> dict[str, Any]:
         "retry_base_delay": config.retry_base_delay,
         "retry_max_delay": config.retry_max_delay,
         "storage": config.storage,
+        "folder": config.folder,
         "timeout": config.timeout,
         "transport": "http",
     }
@@ -642,9 +665,11 @@ def main() -> int:
 
     try:
         config = load_config_from_environment()
+        output = optional_environment("DOWNLOAD_LOG_PATH")
         log_path = configure_diagnostics(
             "osf",
             diagnostic_configuration(config),
+            log_path=Path(output) if output else None,
         )
         print(f"Debug log     : {log_path}")
         run(config)

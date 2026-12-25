@@ -179,6 +179,8 @@ the ranker automatically checks candidates through the same local HTTPS proxy
 path used by the download. These checks are range-bounded and require no
 additional option or Mihomo configuration-file path.
 
+Use `--folder 50words` to restrict OSF downloads to that top-level folder.
+
 ## Zenodo dataset downloads
 
 Use the same common downloader options with a Zenodo record ID or URL:

@@ -37,6 +37,7 @@ PROJECT=""
 DEST=""
 OSF_ENDPOINT="${DEFAULT_ENDPOINT}"
 STORAGE="${DEFAULT_STORAGE}"
+FOLDER=""
 USE_PROXY=0
 PROXY_HOST="${DEFAULT_PROXY_HOST}"
 PROXY_PORT=""
@@ -78,6 +79,9 @@ Optional:
   --mirror URL
         OSF-compatible API v2 base URL.
         Default: ${DEFAULT_ENDPOINT}
+
+  --folder NAME
+        Download only this top-level folder, preserving its name.
 
   --storage NAME
         OSF storage provider to download.
@@ -323,6 +327,11 @@ while [[ $# -gt 0 ]]; do
             OSF_ENDPOINT="$2"
             shift 2
             ;;
+        --folder)
+            require_option_value "$1" "${2-}"
+            FOLDER="$2"
+            shift 2
+            ;;
         --storage)
             require_option_value "$1" "${2-}"
             STORAGE="$2"
@@ -423,6 +432,7 @@ print_configuration
 export DOWNLOAD_PROJECT="${PROJECT}"
 export DOWNLOAD_DEST="${DEST}"
 export DOWNLOAD_ENDPOINT="${OSF_ENDPOINT}"
+export DOWNLOAD_FOLDER="${FOLDER}"
 export DOWNLOAD_STORAGE="${STORAGE}"
 export DOWNLOAD_MAX_WORKERS="${MAX_WORKERS}"
 export DOWNLOAD_TIMEOUT="${TIMEOUT}"

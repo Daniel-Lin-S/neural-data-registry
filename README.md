@@ -77,7 +77,7 @@ retry delay are operational defaults:
 /ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_huggingface.sh \
   --repo OWNER/DATASET \
   --dest /ABSOLUTE/PATH/TO/DESTINATION \
-  --proxy-port PROXY_PORT
+  --no-proxy
 ```
 
 Authentication is inherited from `HF_TOKEN` or `hf auth login`. Re-running
@@ -85,9 +85,10 @@ the same command against the same destination reuses completed and partial
 files. Use `--transport http` for the TLS 1.2 HTTP path, `--dry-run` to inspect
 pending files, or `--retry-attempts 0` for unlimited retries.
 
-For unstable Mihomo routes, the downloader can rank a selector by repeated
-HTTPS success, bounded throughput, and latency. Supplying
-`--mihomo-speed-test-url` activates ranking. Supply the controller explicitly;
+All standalone downloads using `--proxy-port` require a Mihomo controller
+and a large HTTPS file for throughput testing. The downloader ranks nodes
+by probe success, measured throughput and latency. With unlimited retries
+it waits for a passing node if none are available. Without a group override,
 the selector is discovered from the live route used by the speed-test URL.
 The group and node marker remain optional overrides:
 
@@ -103,11 +104,9 @@ The group and node marker remain optional overrides:
 
 Every Hub and CDN domain must route through the selector. Without
 `--mihomo-node-marker`, every direct node in the selector is eligible. With a
-marker, the downloader never selects an unmarked node. If the speed-test URL
-is omitted, ranking and failover are skipped while ordinary proxying remains
-active. The initial throughput test consumes at most 1.5 MiB,
+marker, the downloader never selects an unmarked node. The initial throughput test consumes at most 1.5 MiB,
 uses one sample for each of at most three candidates, limits each sample to
-eight seconds, and caches the ranking for six hours. Export an optional
+eight seconds, and caches the ranking for six hours. Alternatively, export the
 controller address as `MIHOMO_CONTROLLER`, an optional selector override as
 `MIHOMO_GROUP`, and an optional controller secret as `MIHOMO_SECRET`; secret
 values are never printed. CLI values override their environment counterparts.
@@ -136,23 +135,14 @@ access is the default, so no Mihomo setting is required:
   --dest /ABSOLUTE/PATH/TO/DESTINATION
 ```
 
-To send requests through a local Mihomo mixed port, add only the proxy port:
-
-```bash
-/ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_osf.sh \
-  --repo https://osf.io/ag3kj/overview \
-  --dest /ABSOLUTE/PATH/TO/DESTINATION \
-  --proxy-port PROXY_PORT
-```
-
 The default storage provider is `osfstorage`. Re-running the command verifies
 completed file sizes and resumes sibling `.part` files. Use `--dry-run` to
 inspect the manifest without creating the destination, `--storage NAME` for a
 different provider, or `--retry-attempts 0` for retries until Ctrl-C. Export
 `OSF_TOKEN` for private projects; its value is never printed.
 
-Ranked Mihomo failover is optional. Supply the speed URL and controller to
-activate it, and keep one file worker so switching nodes cannot interrupt
+For Mihomo, supply the speed URL and controller. Keep one file worker
+so switching nodes cannot interrupt
 another active file. Group and node-marker options are optional overrides:
 
 ```bash
@@ -167,8 +157,7 @@ another active file. Group and node-marker options are optional overrides:
 
 The `api.osf.io` and `files.osf.io` domains must route through the named
 selector. Without `--mihomo-node-marker`, all direct selector members are
-eligible. Without a speed-test URL, ranking is skipped and `--proxy-port`
-still provides ordinary proxy access. OSF ranking uses the same bounded
+eligible. OSF ranking uses the same bounded
 1.5 MiB initial benchmark and six-hour cache as Hugging Face ranking. The
 `MIHOMO_CONTROLLER`, `MIHOMO_GROUP`, and `MIHOMO_SECRET` environment variables
 have the same behavior as in the Hugging Face downloader.
@@ -208,11 +197,11 @@ Use the same common downloader options with a Zenodo record ID or URL:
 /ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_zenodo.sh \
   --repo https://zenodo.org/records/583331 \
   --dest /ABSOLUTE/PATH/TO/DESTINATION \
-  --proxy-port PROXY_PORT
+  --no-proxy
 ```
 
 Existing files are verified against Zenodo metadata and interrupted transfers
-resume from sibling `.part` files. `--dry-run`, unlimited retries, and optional
+resume from sibling `.part` files. `--dry-run`, unlimited retries, and
 Mihomo ranking behave as in the OSF downloader.
 
 ## Figshare dataset downloads
@@ -232,14 +221,15 @@ The first download pins article metadata for subsequent restarts. Existing
 conflicting files and invalid metadata cause an explicit error.
 
 Use `--dry-run` to inspect the file list. Direct access ignores ambient proxy
-variables; `--proxy-port` enables an explicit proxy. The shared
-`--mihomo-controller`, `--mihomo-group`, `--mihomo-node-marker` and
-`--mihomo-speed-test-url` options enable node ranking and automatic failover.
+variables. For proxy access, supply `--proxy-port`, a Mihomo controller and
+`--mihomo-speed-test-url` as shown for OSF. The selector and node marker
+are optional.
 Use one worker and an HTTPS file URL for the bounded throughput test.
 To prefer cheaper nodes, pass `--mihomo-node-marker '0.1倍'`.
 Add `--mihomo-allow-unrestricted-fallback` to permit other nodes only after
 filtered candidates fail probes or enter cooldown. Without that flag the
-filter remains strict.
+filter remains strict. Every newly eligible node must still pass a speed test
+before selection.
 The destination basename supplies the dataset name for
 registry duplicate checks. The configured registry must be accessible and its
 intake lock is held during the transfer; downloading does not register data.
@@ -257,7 +247,7 @@ version URL. A version URL pins the corresponding DataLad snapshot tag:
 /ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_openneuro.sh \
   --repo https://openneuro.org/datasets/ds005261/versions/2.0.0 \
   --dest /ABSOLUTE/PATH/TO/DESTINATION \
-  --proxy-port PROXY_PORT
+  --no-proxy
 ```
 
 DataLad and git-annex reuse existing content on retries. Public snapshots use

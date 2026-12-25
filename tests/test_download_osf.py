@@ -58,10 +58,10 @@ def make_config(tmp_path: Path, *, retry_attempts: int = 3) -> Any:
     )
 
 
-def test_load_mihomo_config_skips_without_speed_url(
+def test_load_mihomo_config_rejects_missing_speed_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Skip node selection when no speed-test URL is configured."""
+    """Reject a selector without a throughput test."""
 
     monkeypatch.setenv("DOWNLOAD_MIHOMO_GROUP", "download")
     monkeypatch.delenv(
@@ -69,7 +69,8 @@ def test_load_mihomo_config_skips_without_speed_url(
         raising=False,
     )
 
-    assert downloader.load_mihomo_config() is None
+    with pytest.raises(ValueError, match="--mihomo-speed-test-url"):
+        downloader.load_mihomo_config()
 
 
 def test_load_mihomo_config_discovers_group_and_uses_empty_marker(
@@ -95,7 +96,9 @@ def test_load_mihomo_config_discovers_group_and_uses_empty_marker(
     assert config.controller_url == "http://127.0.0.1:9091"
     assert config.group_name is None
     assert config.node_marker == ""
-    assert config.probe_timeout == downloader.DEFAULT_MIHOMO_PROBE_TIMEOUT
+    from mihomo_ranker import DEFAULT_MIHOMO_PROBE_TIMEOUT
+
+    assert config.probe_timeout == DEFAULT_MIHOMO_PROBE_TIMEOUT
 
 
 def test_load_mihomo_config_requires_controller(
@@ -520,12 +523,12 @@ def test_help_documents_direct_and_mihomo_modes() -> None:
         ),
     ],
 )
-def test_mihomo_ranking_is_optional_and_marker_is_not_required(
+def test_mihomo_ranking_is_required_and_marker_is_optional(
     tmp_path: Path,
     ranking_arguments: tuple[str, ...],
     ranking_enabled: bool,
 ) -> None:
-    """Use the speed URL as the sole ranking trigger."""
+    """Require speed tests regardless of the selected group."""
 
     result = run_script(
         "--repo",
@@ -537,6 +540,10 @@ def test_mihomo_ranking_is_optional_and_marker_is_not_required(
         *ranking_arguments,
         env=python_stub_environment(tmp_path),
     )
+    if not ranking_enabled:
+        assert result.returncode != 0
+        assert "--mihomo-speed-test-url" in result.stderr
+        return
 
     assert result.returncode == 0
     assert "Proxy         : http://127.0.0.1:7893" in result.stdout

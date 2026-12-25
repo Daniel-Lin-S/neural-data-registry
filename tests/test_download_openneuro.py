@@ -832,6 +832,10 @@ def test_explicit_proxy_is_exported_to_provider(tmp_path: Path) -> None:
         str((tmp_path / "dataset").resolve()),
         "--proxy-port",
         "7893",
+        "--mihomo-controller",
+        "http://127.0.0.1:9091",
+        "--mihomo-speed-test-url",
+        "https://example.com/large.bin",
         env=python_stub_environment(tmp_path),
     )
 

@@ -95,18 +95,27 @@ class MihomoConfig:
 
 
 def load_mihomo_config() -> MihomoConfig | None:
-    """Load optional ranking settings exported by the downloader interface.
+    """Require throughput ranking for every explicit download proxy.
 
     Returns
     -------
     MihomoConfig or None
-        Explicit controller and probe settings, or None when no throughput
-        URL is supplied. The controller secret is inherited from the
-        MIHOMO_SECRET environment variable and must not be logged.
+        Controller and probe settings, or None for direct downloads.
+        The controller secret comes from MIHOMO_SECRET and must not be logged.
     """
     speed_test_url = os.environ.get("DOWNLOAD_MIHOMO_SPEED_TEST_URL")
     if not speed_test_url:
+        if any(os.environ.get(key) for key in (
+            "DOWNLOAD_PROXY_URL",
+            "DOWNLOAD_MIHOMO_CONTROLLER",
+            "DOWNLOAD_MIHOMO_GROUP",
+            "DOWNLOAD_MIHOMO_NODE_MARKER",
+        )):
+            raise ValueError("Proxy selection requires --mihomo-speed-test-url")
         return None
+    parsed = urlparse(speed_test_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("--mihomo-speed-test-url must be an HTTPS URL.")
     controller = os.environ.get("DOWNLOAD_MIHOMO_CONTROLLER")
     if not controller:
         raise ValueError(

@@ -47,11 +47,11 @@ from huggingface_hub import (
     snapshot_download,
 )
 from mihomo_ranker import (
+    load_mihomo_config,
     MihomoConfig,
     MihomoNodeManager,
 )
 
-DEFAULT_MIHOMO_PROBE_TIMEOUT = 8.0
 HTTP_ACCEPT_ENCODING = "identity"
 
 SnapshotFunction = Callable[..., str | list[Any]]
@@ -121,36 +121,6 @@ def optional_environment(name: str) -> str | None:
     if value:
         return value
     return None
-
-
-def load_mihomo_config() -> MihomoConfig | None:
-    """Load optional Mihomo configuration exported by the shell."""
-
-    speed_test_url = optional_environment(
-        "DOWNLOAD_MIHOMO_SPEED_TEST_URL"
-    )
-    if speed_test_url is None:
-        return None
-    controller = optional_environment("DOWNLOAD_MIHOMO_CONTROLLER")
-    if controller is None:
-        raise ValueError(
-            "Mihomo ranking requires --mihomo-controller or "
-            "MIHOMO_CONTROLLER."
-        )
-    group = optional_environment("DOWNLOAD_MIHOMO_GROUP")
-    return MihomoConfig(
-        controller_url=controller,
-        group_name=group,
-        node_marker=(
-            optional_environment("DOWNLOAD_MIHOMO_NODE_MARKER") or ""
-        ),
-        speed_test_url=speed_test_url,
-        probe_timeout=float(
-            optional_environment("DOWNLOAD_MIHOMO_PROBE_TIMEOUT")
-            or DEFAULT_MIHOMO_PROBE_TIMEOUT
-        ),
-        secret=optional_environment("MIHOMO_SECRET"),
-    )
 
 
 def load_config_from_environment() -> DownloadConfig:

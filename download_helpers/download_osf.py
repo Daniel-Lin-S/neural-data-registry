@@ -56,10 +56,9 @@ from download_retry import (
     create_node_manager,
     run_with_retries,
 )
-from mihomo_ranker import MihomoConfig, MihomoNodeManager
+from mihomo_ranker import MihomoConfig, MihomoNodeManager, load_mihomo_config
 
 DEFAULT_PAGE_SIZE = 100
-DEFAULT_MIHOMO_PROBE_TIMEOUT = 8.0
 OSF_PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9]+$")
 OSF_URL_HOSTS = frozenset({"osf.io", "www.osf.io"})
 
@@ -186,36 +185,6 @@ def parse_project_id(value: str) -> str:
             f"{candidate!r}."
         )
     return candidate.lower()
-
-
-def load_mihomo_config() -> MihomoConfig | None:
-    """Load optional Mihomo ranking settings exported by the shell."""
-
-    speed_test_url = optional_environment(
-        "DOWNLOAD_MIHOMO_SPEED_TEST_URL"
-    )
-    if speed_test_url is None:
-        return None
-    controller = optional_environment("DOWNLOAD_MIHOMO_CONTROLLER")
-    if controller is None:
-        raise ValueError(
-            "Mihomo ranking requires --mihomo-controller or "
-            "MIHOMO_CONTROLLER."
-        )
-    group = optional_environment("DOWNLOAD_MIHOMO_GROUP")
-    return MihomoConfig(
-        controller_url=controller,
-        group_name=group,
-        node_marker=(
-            optional_environment("DOWNLOAD_MIHOMO_NODE_MARKER") or ""
-        ),
-        speed_test_url=speed_test_url,
-        probe_timeout=float(
-            optional_environment("DOWNLOAD_MIHOMO_PROBE_TIMEOUT")
-            or DEFAULT_MIHOMO_PROBE_TIMEOUT
-        ),
-        secret=optional_environment("MIHOMO_SECRET"),
-    )
 
 
 def load_config_from_environment() -> DownloadConfig:

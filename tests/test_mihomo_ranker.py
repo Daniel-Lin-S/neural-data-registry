@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 import sys
 from typing import Any
@@ -714,3 +715,24 @@ def test_exclude_direct_route(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     manager = make_manager(controller, node_marker="")
     assert manager.eligible_nodes() == ["one"]
+
+
+@pytest.mark.parametrize(
+    "provider",
+    ["dandi", "sciencedb", "osf", "openneuro", "figshare", "zenodo",
+     "huggingface"],
+)
+def test_bare_proxy_port_is_rejected(provider: str, tmp_path: Path) -> None:
+    """Reject unranked proxy launches before contacting any provider."""
+    script = REPOSITORY_ROOT / "scripts" / f"download_{provider}.sh"
+    result = subprocess.run(
+        [
+            "bash", str(script), "--repo", "test", "--dest", str(tmp_path),
+            "--proxy-port", "7893", "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "--mihomo-speed-test-url" in result.stderr

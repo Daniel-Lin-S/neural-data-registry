@@ -1508,6 +1508,8 @@ def create_node_manager(
 
     mihomo = config.mihomo
     if mihomo is None:
+        if config.proxy_url:
+            raise ValueError("Proxy selection requires --mihomo-speed-test-url")
         return None
     proxy_url = config.proxy_url
     if proxy_url is None:

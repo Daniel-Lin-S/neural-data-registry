@@ -80,6 +80,8 @@ def run(provider: str, listing: Listing) -> None:
         proxy_url=env["DOWNLOAD_PROXY_URL"] or None,
         mihomo=load_mihomo_config(),
     )
+    if config.mihomo is not None and config.max_workers != 1:
+        raise ValueError("Mihomo ranking requires max_workers=1.")
     endpoint = env["DOWNLOAD_ENDPOINT"].rstrip("/")
     source = env["DOWNLOAD_REPO_ID"]
     patterns = env["DOWNLOAD_EXCLUDE_PATTERNS"].splitlines()
@@ -104,7 +106,8 @@ def run(provider: str, listing: Listing) -> None:
         follow_redirects=True,
     )
 
-    manager = create_node_manager(config, endpoint)
+    probe = config.mihomo.speed_test_url if config.mihomo else endpoint
+    manager = create_node_manager(config, probe)
     try:
         with factory() as client:
 

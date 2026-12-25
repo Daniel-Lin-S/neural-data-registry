@@ -46,9 +46,8 @@ from download_retry import (
     create_node_manager,
     run_with_retries,
 )
-from mihomo_ranker import MihomoConfig
+from mihomo_ranker import MihomoConfig, load_mihomo_config
 
-DEFAULT_MIHOMO_PROBE_TIMEOUT = 8.0
 MINIMUM_STALL_PROGRESS = "1KB"
 DATASET_ID_PATTERN = re.compile(r"^ds[0-9]+$")
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -252,35 +251,6 @@ def parse_repository(value: str) -> RepositoryReference:
             f"OpenNeuro version contains unsupported characters: {version!r}."
         )
     return RepositoryReference(candidate, version)
-
-
-def load_mihomo_config() -> MihomoConfig | None:
-    """Load optional Mihomo ranking settings exported by the shell."""
-
-    speed_test_url = optional_environment(
-        "DOWNLOAD_MIHOMO_SPEED_TEST_URL"
-    )
-    if speed_test_url is None:
-        return None
-    controller = optional_environment("DOWNLOAD_MIHOMO_CONTROLLER")
-    if controller is None:
-        raise ValueError(
-            "Mihomo ranking requires --mihomo-controller or "
-            "MIHOMO_CONTROLLER."
-        )
-    return MihomoConfig(
-        controller_url=controller,
-        group_name=optional_environment("DOWNLOAD_MIHOMO_GROUP"),
-        node_marker=(
-            optional_environment("DOWNLOAD_MIHOMO_NODE_MARKER") or ""
-        ),
-        speed_test_url=speed_test_url,
-        probe_timeout=float(
-            optional_environment("DOWNLOAD_MIHOMO_PROBE_TIMEOUT")
-            or DEFAULT_MIHOMO_PROBE_TIMEOUT
-        ),
-        secret=optional_environment("MIHOMO_SECRET"),
-    )
 
 
 def load_config_from_environment() -> DownloadConfig:

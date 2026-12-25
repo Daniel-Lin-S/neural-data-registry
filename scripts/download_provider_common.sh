@@ -31,8 +31,7 @@ TIMEOUT="${DEFAULT_TIMEOUT}"
 RETRY_ATTEMPTS="${DEFAULT_RETRY_ATTEMPTS}"
 RETRY_BASE_DELAY="${DEFAULT_RETRY_BASE_DELAY}"
 RETRY_MAX_DELAY="${DEFAULT_RETRY_MAX_DELAY}"
-MIHOMO_CONTROLLER="${MIHOMO_CONTROLLER-}"
-MIHOMO_GROUP="${MIHOMO_GROUP-}"
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib/mihomo.sh"
 MIHOMO_NODE_MARKER=""
 MIHOMO_SPEED_TEST_URL=""
 MIHOMO_PROBE_TIMEOUT="${DEFAULT_MIHOMO_PROBE_TIMEOUT}"
@@ -112,8 +111,8 @@ Optional:
         direct nodes in the selector are eligible.
 
   --mihomo-speed-test-url URL
-        HTTPS file used for bounded throughput tests. Supplying this option
-        activates ranking; omitting it skips ranking.
+        Required with --proxy-port. Use a large HTTPS file on the download
+        route for bounded throughput tests.
 
   --mihomo-probe-timeout SEC
         Timeout for node probes and bounded speed tests.
@@ -245,21 +244,7 @@ validate_configuration()
             || fail "Unrestricted fallback requires a marker and speed URL."
     fi
 
-    if [[ -n "${MIHOMO_SPEED_TEST_URL}" ]]; then
-        [[ "${USE_PROXY}" == "1" ]] \
-            || fail "Mihomo ranking requires --proxy-port."
-        [[ -n "${MIHOMO_CONTROLLER}" ]] \
-            || fail "Set --mihomo-controller or MIHOMO_CONTROLLER for ranking."
-        [[ "${MAX_WORKERS}" == "1" ]] \
-            || fail "Mihomo ranking requires --max-workers 1."
-        [[ "${MIHOMO_CONTROLLER}" =~ ^https?://[^[:space:]]+$ ]] \
-            || fail "--mihomo-controller must be an HTTP or HTTPS URL."
-        [[ "${MIHOMO_SPEED_TEST_URL}" =~ ^https://[^[:space:]]+$ ]] \
-            || fail "--mihomo-speed-test-url must be an HTTPS URL."
-        is_positive_integer "${MIHOMO_PROBE_TIMEOUT}" \
-            || fail "--mihomo-probe-timeout must be a positive integer."
-        MIHOMO_ENABLED=1
-    fi
+    validate_mihomo
 }
 
 

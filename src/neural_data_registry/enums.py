@@ -11,6 +11,7 @@ class Provider(str, Enum):
     ZENODO = "zenodo"
     HUGGINGFACE = "huggingface"
     DANDI = "dandi"
+    SCIENCEDB = "sciencedb"
     PHYSIONET = "physionet"
     KAGGLE = "kaggle"
     NEUROVAULT = "neurovault"

@@ -1969,6 +1969,10 @@ def test_failed_download_remains_in_incoming(config, monkeypatch):
         ("https://neurovault.org/collections/1234/", Provider.NEUROVAULT),
         ("https://www.kaggle.com/datasets/example/dataset", Provider.KAGGLE),
         ("https://www.synapse.org/Synapse:syn51549340", Provider.SYNAPSE),
+        ("https://doi.org/10.57760/sciencedb.43127", Provider.SCIENCEDB),
+        ("https://www.scidb.cn/detail?dataSetId=abc", Provider.SCIENCEDB),
+        ("https://dandiarchive.org/dandiset/000574/0.250815.1108",
+         Provider.DANDI),
         ("https://osf.io/pq7vb/files/osfstorage/", Provider.OSF),
         ("https://api.osf.io/v2/nodes/pq7vb/", Provider.OSF),
         ("https://zenodo.org/records/583331", Provider.ZENODO),
@@ -2833,3 +2837,11 @@ def test_update_cli_accepts_osf_provider(
     assert captured["identifier"] == "MASC-MEG"
     assert captured["provider"] is Provider.OSF
     assert captured["force_replace"] is True
+
+
+def test_sciencedb_version_is_explicit() -> None:
+    """An unversioned DOI must not silently select a publication."""
+    url = "https://www.scidb.cn/detail?dataSetId=abc&version=V2"
+    assert resolve_download_version(url) == "V2"
+    with pytest.raises(ValueError, match="version is required"):
+        resolve_download_version("https://doi.org/10.57760/sciencedb.43127")

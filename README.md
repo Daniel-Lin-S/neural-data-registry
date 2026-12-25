@@ -293,7 +293,7 @@ brainctl list --query THINGS_MEG  # searches canonical names and aliases
 
 `--modality` accepts a value such as `MEG`, `EEG`, or `calcium_imaging`;
 `--provider` accepts
-`openneuro`, `huggingface`, `dandi`, `nemar`, `physionet`, `neurovault`, `kaggle`, `synapse`, or `other`.
+`openneuro`, `huggingface`, `dandi`, `sciencedb`, `nemar`, `physionet`, `neurovault`, `kaggle`, `synapse`, or `other`.
 Missing and broken datasets are hidden by default; use `brainctl list --show-all`
 to include every status. The summary includes dataset ID, name, provider, version,
 modalities, size, and status.
@@ -340,7 +340,7 @@ brainctl ingest-local /path/to/things-meg \
 ```
 
 `SOURCE` must be an existing directory. `--name` and `--version` are required.
-`--provider` accepts `openneuro`, `huggingface`, `dandi`, `nemar`, `physionet`, `neurovault`, `kaggle`, `synapse`, or `other`; it defaults to `other`. URLs automatically determine the provider and, where present, the version.
+`--provider` accepts `openneuro`, `huggingface`, `dandi`, `sciencedb`, `nemar`, `physionet`, `neurovault`, `kaggle`, `synapse`, or `other`; it defaults to `other`. URLs automatically determine the provider and, where present, the version.
 `--url` records the canonical remote URL when one exists.
 Repeat `--modality` to register multiple modalities. Repeat `--alias` to
 register searchable alternate names alongside the canonical `--name`.
@@ -412,7 +412,7 @@ provide a trustworthy annexed-content total before cloning.
 
 `--url` is required. `--version` is optional only when an OpenNeuro URL contains a version such as `/versions/1.0.0`; otherwise provide it manually. An explicit `--version` may name a provider branch or tag.
 
-Install `neural-data-registry[download]` to enable downloads. Automatic downloads currently support OpenNeuro; DANDI, NEMAR, PhysioNet, NeuroVault, and Kaggle URLs are recognised but their download clients are not configured yet.
+Install `neural-data-registry[download]` to enable downloads. Automatic downloads currently support OpenNeuro. DANDI, ScienceDB, NEMAR, PhysioNet, NeuroVault, and Kaggle URLs are recognised but their download clients are not configured yet.
 
 Each attempt appends a log to `$NDR_DATA_ROOT/logs/download-*.log`, including the full DataLad stdout and stderr on failure. Rerun the same command to resume a valid partial DataLad workspace in `incoming`; an empty workspace is retried as a new clone.
 
@@ -499,6 +499,7 @@ Common providers for neural data are included:
 
 - `openneuro`: Open BIDS-formatted neuroimaging and electrophysiology. https://openneuro.org/
 - `nemar`: Gateway for human neuroelectromagnetic data, mirrored/linked with OpenNeuro, BIDS-formatted, with HED/event annotations and quality metadata. https://nemar.org/discover
+- `sciencedb` identifies Science Data Bank datasets at https://www.scidb.cn/ and their ScienceDB DOIs.
 - `dandi`: Systems-neuroscience data platform with neurophysiology, electrophysiology, optophysiology. Formatted in NWB/BIDS. https://dandiarchive.org/
 - `physionet`: EEG, sleep PSG, ECG, ICU signals. https://physionet.org/content/
 - `neurovault`: https://neurovault.org/ Derived neuroimaging maps: fMRI/PET statistical maps, parcellations, atlases.

@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from neural_data_registry.config import Settings, get_settings
 from neural_data_registry.db.models import Dataset, DatasetAlias, IngestionJob
 from neural_data_registry.db.session import create_database, get_session_factory
@@ -1416,6 +1416,11 @@ def infer_url_version(url: str) -> str | None:
     path = urlparse(url).path
     if provider is Provider.OPENNEURO:
         match = re.search(r"/versions/([0-9]+(?:\.[0-9]+)*)", path)
+    elif provider is Provider.SCIENCEDB:
+        versions = parse_qs(urlparse(url).query).get("version", [])
+        if len(versions) == 1 and re.fullmatch(r"V[1-9][0-9]*", versions[0]):
+            return versions[0]
+        return None
     elif provider is Provider.DANDI:
         match = DANDI_VERSION_PATTERN.search(path)
     elif provider is Provider.PHYSIONET:

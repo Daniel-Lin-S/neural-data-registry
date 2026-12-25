@@ -20,6 +20,9 @@ HUGGINGFACE_HOSTS = frozenset({"hf.co", "huggingface.co"})
 ZENODO_DOI_PATTERN = re.compile(
     r"^10\.(?:5281|5072)/zenodo\.[0-9]+$", re.IGNORECASE
 )
+SCIENCEDB_DOI_PATTERN = re.compile(
+    r"^/10\.57760/sciencedb\.[0-9]+/?$", re.IGNORECASE
+)
 DANDI_DOI_PATTERN = re.compile(
     r"^10\.48324/dandi\.[0-9]+(?:/|$)", re.IGNORECASE
 )
@@ -146,6 +149,8 @@ def provider_for_url(url: str) -> Provider:
         return Provider.OSF
     if _is_zenodo_record_url(host, parsed.path):
         return Provider.ZENODO
+    if host == "doi.org" and SCIENCEDB_DOI_PATTERN.fullmatch(parsed.path):
+        return Provider.SCIENCEDB
     if _is_dandi_doi_url(host, parsed.path):
         return Provider.DANDI
     if _is_huggingface_dataset_url(host, parsed.path):
@@ -153,6 +158,7 @@ def provider_for_url(url: str) -> Provider:
     providers = {
         "openneuro.org": Provider.OPENNEURO,
         "dandiarchive.org": Provider.DANDI,
+        "scidb.cn": Provider.SCIENCEDB,
         "nemar.org": Provider.NEMAR,
         "physionet.org": Provider.PHYSIONET,
         "kaggle.com": Provider.KAGGLE,

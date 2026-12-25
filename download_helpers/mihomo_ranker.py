@@ -362,8 +362,10 @@ def measure_throughput(
             )
 
     elapsed = time.monotonic() - start
-    if transferred <= 0:
-        raise RuntimeError("speed test returned no response body bytes.")
+    if transferred != byte_limit:
+        raise RuntimeError(
+            f"Expected {byte_limit} speed-test bytes, got {transferred}."
+        )
     if elapsed <= 0:
         raise RuntimeError(
             f"expected a positive speed-test duration, but got {elapsed}."
@@ -614,7 +616,9 @@ class MihomoNodeManager:
             proxy_type = str(
                 self.controller.proxy(member).get("type", "")
             ).lower()
-            if proxy_type in GROUP_PROXY_TYPES:
+            if proxy_type in GROUP_PROXY_TYPES or proxy_type in {
+                "", "direct", "reject", "rejectdrop", "pass", "compatible"
+            }:
                 continue
             eligible.append(member)
 
@@ -743,7 +747,8 @@ class MihomoNodeManager:
                 )
             except Exception:
                 continue
-            samples.append(speed)
+            if math.isfinite(speed) and speed > 0:
+                samples.append(speed)
         return tuple(samples)
 
     def benchmark(self) -> NodeScore:
@@ -913,14 +918,18 @@ class MihomoNodeManager:
                     1,
                 )
             except Exception:
-                continue
-            if samples:
-                print(
-                    f"Mihomo failover selected: {score.name} "
-                    f"({samples[0]:.2f} MiB/s)",
-                    file=sys.stderr,
+                samples = ()
+            if not samples:
+                self.cooldowns[score.name] = (
+                    self.time_fn() + NODE_COOLDOWN_SECONDS
                 )
-                return score.name
+                continue
+            print(
+                f"Mihomo failover selected: {score.name} "
+                f"({samples[0]:.2f} MiB/s)",
+                file=sys.stderr,
+            )
+            return score.name
 
         self.ranked_nodes = []
         self.ranked_at = None

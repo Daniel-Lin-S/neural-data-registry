@@ -680,3 +680,37 @@ def test_unrestricted_fallback_after_filtered_node_cooldown():
     manager.failover()
     assert manager.prepare_attempt() == "other"
     assert not manager._available("cheap-0.1倍")
+
+
+@pytest.mark.parametrize("speed", [0.0, -1.0, float("nan"), float("inf")])
+def test_latency_alone_cannot_qualify_a_node(speed: float) -> None:
+    """Require a valid throughput sample even without a node marker."""
+    manager = make_manager(FakeController(["one", "two"]), node_marker="")
+    manager.throughput_fn = lambda *args: speed
+    with pytest.raises(ranker.MihomoUnavailableError, match="bounded speed"):
+        manager.prepare_attempt()
+    assert not manager.ranked_nodes
+
+
+def test_failed_retest_cannot_reuse_cached_speed() -> None:
+    """Keep failed failover candidates out of subsequent attempts."""
+    manager = make_manager(FakeController(["one", "two"]), node_marker="")
+    manager.prepare_attempt()
+    manager.throughput_fn = lambda *args: 0.0
+    assert manager.failover() is None
+    assert set(manager.cooldowns) == {"one", "two"}
+    with pytest.raises(ranker.MihomoUnavailableError, match="cooldown"):
+        manager.prepare_attempt()
+
+
+def test_exclude_direct_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not allow a direct exit to compete as a proxy node."""
+    controller = FakeController(["DIRECT", "one"])
+    proxy = controller.proxy
+    monkeypatch.setattr(
+        controller,
+        "proxy",
+        lambda name: {"type": "Direct"} if name == "DIRECT" else proxy(name),
+    )
+    manager = make_manager(controller, node_marker="")
+    assert manager.eligible_nodes() == ["one"]

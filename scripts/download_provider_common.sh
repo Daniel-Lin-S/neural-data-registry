@@ -143,13 +143,21 @@ EOF
     fi
 
     if [[ "${PROVIDER_SUPPORTS_EXCLUDE-0}" == "1" ]]; then
-        cat <<EOF
+        if [[ "${PROVIDER_LABEL}" == "OpenNeuro" ]]; then
+            cat <<EOF
   --exclude GLOB
         Skip annex content matching a repository-relative git-annex glob.
         Repeat this option for multiple patterns. Tracked paths remain in the
         dataset and can be retrieved by a later run without exclusions.
 
 EOF
+        else
+            cat <<EOF
+  --exclude GLOB
+        Skip matching archive-relative file paths. Repeat for more patterns.
+
+EOF
+        fi
     fi
 
     cat <<EOF

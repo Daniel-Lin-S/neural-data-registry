@@ -181,6 +181,25 @@ additional option or Mihomo configuration-file path.
 
 Use `--folder 50words` to restrict OSF downloads to that top-level folder.
 
+## DANDI and ScienceDB standalone downloads
+
+Use a published DANDI version or a ScienceDB detail-page dataset ID and
+version. Both scripts support `--dry-run`, `--exclude GLOB`, resumable
+transfers and `--retry-attempts 0` for unlimited network retries.
+
+```bash
+/ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_dandi.sh \
+  --repo 000574/0.250815.1108 --dest /ABSOLUTE/DANDI/DESTINATION
+
+/ABSOLUTE/PATH/TO/REPOSITORY/scripts/download_sciencedb.sh \
+  --repo d2a1d98967bf4bd3a2c997d066f3e383/V2 \
+  --exclude '*/sEEGprep/*' \
+  --dest /ABSOLUTE/SCIENCEDB/DESTINATION
+```
+
+DANDI supports blob assets and checks file sizes. ScienceDB checks sizes and
+MD5 digests. Both providers are recognized for metadata in `brainctl`.
+
 ## Zenodo dataset downloads
 
 Use the same common downloader options with a Zenodo record ID or URL:

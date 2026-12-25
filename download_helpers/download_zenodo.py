@@ -52,6 +52,7 @@ from mihomo_ranker import (
     load_mihomo_config,
 )
 
+USER_AGENT = "neural-data-registry/0.1.0 (dataset download)"
 ZENODO_RECORD_PATH_MARKERS = frozenset({"record", "records"})
 
 ClientFactory = Callable[[], httpx.Client]
@@ -231,7 +232,7 @@ def validate_config(config: DownloadConfig) -> None:
 def request_headers(token: str | None) -> dict[str, str]:
     """Build Zenodo headers without exposing authentication material."""
 
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers

@@ -1541,3 +1541,55 @@ def test_wrapped_requests_response_invalid_header_is_retryable() -> None:
     )
 
     assert_network(error)
+
+
+@pytest.mark.parametrize("existing", [b"", b"previous"])
+def test_saved_progress_resets_capped_backoff(
+    tmp_path: Path, existing: bytes
+) -> None:
+    """Increase delays only on consecutive failures without new bytes."""
+    partial = tmp_path / "recording.edf.part"
+    if existing:
+        partial.write_bytes(existing)
+    config = SimpleNamespace(
+        retry_attempts=0, retry_base_delay=5, retry_max_delay=300
+    )
+    delays: list[float] = []
+    expected = [5, 10, 20, 40, 80, 160, 300, 5, 5, 10, 5, 5]
+
+    def transfer() -> None:
+        """Interrupt a resumed stream before or after saving a chunk."""
+        if len(delays) == len(expected):
+            return
+        if len(delays) in {7, 10, 11}:
+            with partial.open("ab") as output:
+                output.write(b"chunk")
+        raise httpx.RemoteProtocolError(NETWORK_MESSAGE)
+
+    retry.run_with_retries(
+        config, "recording", transfer,
+        progress_path=partial, sleep_fn=delays.append,
+    )
+    assert delays == expected
+
+
+def test_progress_preserves_finite_attempt_limit(tmp_path: Path) -> None:
+    """Keep the attempt budget independent from the failure streak."""
+    partial = tmp_path / "recording.edf.part"
+    config = SimpleNamespace(
+        retry_attempts=3, retry_base_delay=5, retry_max_delay=300
+    )
+    delays: list[float] = []
+
+    def transfer() -> None:
+        """Persist bytes on every interrupted attempt."""
+        with partial.open("ab") as output:
+            output.write(b"chunk")
+        raise httpx.RemoteProtocolError(NETWORK_MESSAGE)
+
+    with pytest.raises(RuntimeError, match="failed after 3 attempts"):
+        retry.run_with_retries(
+            config, "recording", transfer,
+            progress_path=partial, sleep_fn=delays.append,
+        )
+    assert delays == [5, 5]

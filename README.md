@@ -263,6 +263,12 @@ Retry attempts, exception chains, dependency versions, interruptions, and
 Mihomo failovers are recorded without authentication secrets or signed URL
 queries.
 
+For resumable HTTP downloads, saving bytes beyond the previous maximum
+`.part` size resets the retry delay to its base value. Only consecutive
+failures without new progress increase the delay. Logs report this streak
+as `consecutive_failures` separately from the total attempt count. Explicit
+attempt limits and HTTP `Retry-After` handling still apply.
+
 ## CLI commands
 
 All commands read `NDR_DATA_ROOT` and operate on the same registry database.

@@ -33,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Protocol, TypeVar
 from urllib.parse import urlsplit
 
@@ -1338,6 +1339,16 @@ def retry_delay(
     return delay
 
 
+def _saved_bytes(path: Path | None) -> int:
+    """Measure resumable bytes, including before the first file write."""
+    if path is None:
+        return 0
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def run_with_retries(
     config: RetryConfig,
     operation: str,
@@ -1345,6 +1356,7 @@ def run_with_retries(
     *,
     transport: str = "http",
     node_manager: NodeManager | None = None,
+    progress_path: Path | None = None,
     before_retry: Callable[[], None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Result:
@@ -1362,6 +1374,9 @@ def run_with_retries(
         Active transport name, default ``"http"``.
     node_manager : NodeManager or None, optional
         Mihomo node manager, default ``None``.
+    progress_path : Path or None, optional
+        Partial file whose growth resets backoff, default None. The total
+        attempt count still enforces finite retry limits.
     before_retry : callable or None, optional
         Connection cleanup called after transient failures, default ``None``.
     sleep_fn : callable, optional
@@ -1375,6 +1390,8 @@ def run_with_retries(
 
     queue = getattr(config, "retry_queue", None) or RetryQueue()
     attempt = 1
+    consecutive_failures = 0
+    saved_bytes = _saved_bytes(progress_path)
     consecutive_server_failures = 0
     failure_counts: dict[
         tuple[str, str, tuple[tuple[str, str], ...]],
@@ -1419,6 +1436,14 @@ def run_with_retries(
                     f"{sanitize_text(error)}"
                 ) from error
 
+            current_bytes = _saved_bytes(progress_path)
+            if current_bytes > saved_bytes:
+                saved_bytes = current_bytes
+                consecutive_failures = 0
+                consecutive_server_failures = 0
+            else:
+                consecutive_failures += 1
+
             if before_retry is not None:
                 before_retry()
             rotate_node = decision.rotate_node
@@ -1440,7 +1465,7 @@ def run_with_retries(
                         file=sys.stderr,
                     )
 
-            delay = retry_delay(config, attempt)
+            delay = retry_delay(config, max(1, consecutive_failures))
             if decision.retry_after is not None:
                 delay = max(
                     delay,
@@ -1460,6 +1485,7 @@ def run_with_retries(
                 attempt_limit=attempt_limit,
                 category=decision.category,
                 delay_seconds=delay,
+                consecutive_failures=consecutive_failures,
                 operation=operation,
                 reason=decision.reason,
                 rotate_node=rotate_node,

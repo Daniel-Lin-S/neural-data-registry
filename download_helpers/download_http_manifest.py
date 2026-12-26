@@ -299,6 +299,9 @@ def download_file(
             provider,
         ),
         node_manager=node_manager,
+        progress_path=partial_path(
+            destination_path(config.destination, record.relative_path)
+        ),
     )
 
 

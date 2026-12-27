@@ -187,7 +187,7 @@ def parse_manifest(payload: dict[str, Any]) -> list[HTTPFile]:
     Returns
     -------
     list[HTTPFile]
-        Safe, unique paths with positive sizes and required MD5 digests.
+        Safe, unique paths with nonnegative sizes and required MD5 digests.
     """
     items = payload.get("files")
     if not isinstance(items, list) or not items:
@@ -204,9 +204,9 @@ def parse_manifest(payload: dict[str, Any]) -> list[HTTPFile]:
         if item.get("is_link_only"):
             raise ValueError(f"Cannot verify link-only Figshare file {name!r}.")
         size = item.get("size")
-        if type(size) is not int or size <= 0:
+        if type(size) is not int or size < 0:
             raise ValueError(
-                f"Expected positive size for {name!r}, got {size}."
+                f"Expected nonnegative size for {name!r}, got {size}."
             )
         checksum = validate_checksum(
             f"md5:{item.get('computed_md5', '')}", name

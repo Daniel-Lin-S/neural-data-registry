@@ -74,9 +74,19 @@ def test_invalid_identity(value: str) -> None:
         figshare.parse_article(value)
 
 
+def test_empty_figshare_file() -> None:
+    """Accept a zero-byte file with its required MD5 digest."""
+    metadata = payload()
+    digest = hashlib.md5(b"").hexdigest()
+    metadata["files"][0].update(size=0, computed_md5=digest)
+    record, = figshare.parse_manifest(metadata)
+    assert record.size == 0
+    assert record.checksum == f"md5:{digest}"
+
+
 @pytest.mark.parametrize("field, value", [
     ("name", "../escape"), ("name", "/absolute"),
-    ("size", 0), ("size", float("nan")), ("size", True),
+    ("size", -1), ("size", float("nan")), ("size", True),
     ("computed_md5", "bad"), ("is_link_only", True),
     ("download_url", "file:///tmp/data"),
 ])

@@ -239,6 +239,8 @@ def download_file_once(
             f"{record.size}. Move it aside before downloading."
         )
     if offset == record.size:
+        if record.size == 0 and not temporary.exists():
+            temporary.touch(exist_ok=False)
         if record.checksum is not None:
             actual_checksum = calculate_checksum(temporary, record.checksum)
             if actual_checksum != record.checksum:

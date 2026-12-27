@@ -1181,3 +1181,46 @@ def test_unlimited_retries_include_xet_runtime_wrappers(
     assert result == str(tmp_path)
     assert calls == 4
     assert manager.failover_calls == 3
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_hub_skips_only_unindexed_matching_lfs_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Bypass SHA256 fallback while preserving Hub revision handling."""
+    from glob import escape
+
+    from huggingface_hub._local_folder import write_download_metadata
+
+    config = make_config(tmp_path)
+    unindexed = "eeg[2]*.bin"
+    indexed = "eeg2.bin"
+    for name in (unindexed, indexed):
+        (tmp_path / name).write_bytes(b"xyz")
+    write_download_metadata(tmp_path, indexed, "old", "old-etag")
+    info = SimpleNamespace(
+        sha="a" * 40,
+        siblings=[
+            SimpleNamespace(rfilename=name, size=3, lfs=object())
+            for name in (unindexed, indexed, "missing.bin")
+        ],
+    )
+    monkeypatch.setattr(
+        downloader.HfApi, "dataset_info", lambda *args, **kwargs: info
+    )
+    calls = []
+
+    def snapshot(**kwargs: Any) -> str | list[Any]:
+        """Capture the native snapshot request before transfer."""
+        calls.append(kwargs)
+        return [] if dry_run else str(tmp_path)
+
+    monkeypatch.setattr(downloader, "snapshot_download", snapshot)
+    downloader.call_snapshot(config, dry_run, None)
+    assert calls[0]["ignore_patterns"] == [escape(unindexed)]
+    assert calls[0]["revision"] == info.sha
+    assert calls[0]["dry_run"] is dry_run
+    (tmp_path / unindexed).write_bytes(b"x")
+    with pytest.raises(FileExistsError, match="expected 3"):
+        downloader.call_snapshot(config, dry_run, None)
+    assert len(calls) == 1

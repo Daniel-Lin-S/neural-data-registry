@@ -10,7 +10,8 @@ Output
 ------
 Repository files are written beneath ``DOWNLOAD_DEST``. A metadata dry run
 verifies that no files remain pending after a successful download. Existing
-partial files are retained for retry and resume operations.
+partial files are retained for retry and resume operations. Large files
+without usable Hub metadata are reused by size to avoid local SHA256 scans.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from glob import escape
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -33,6 +36,11 @@ from download_diagnostics import (
     log_event,
     log_exception,
 )
+from download_http_manifest import (
+    destination_path,
+    regular_file_size,
+    validate_relative_path,
+)
 from download_retry import (
     QueuedDownload,
     create_node_manager,
@@ -41,11 +49,13 @@ from download_retry import (
     run_with_retries,
 )
 from huggingface_hub import (
+    HfApi,
     close_session,
     get_token,
     set_client_factory,
     snapshot_download,
 )
+from huggingface_hub._local_folder import read_download_metadata
 from mihomo_ranker import (
     load_mihomo_config,
     MihomoConfig,
@@ -288,10 +298,50 @@ def repository_probe_url(endpoint: str, repo_id: str) -> str:
     return f"{endpoint.rstrip('/')}/api/datasets/{encoded_repo}"
 
 
+def hub_reuse_options(config: DownloadConfig) -> dict[str, Any]:
+    """Exclude unindexed LFS files from the Hub's local hashing fallback.
+
+    Parameters
+    ----------
+    config : DownloadConfig
+        Dataset and destination for the current attempt.
+
+    Returns
+    -------
+    dict
+        Snapshot revision and literal exclusions for matching local files.
+        Leave indexed files to the Hub so it can detect changed revisions.
+    """
+    root = Path(config.destination)
+    if not root.is_dir():
+        return {}
+    info = HfApi(endpoint=config.endpoint).dataset_info(
+        config.repo_id, files_metadata=True, timeout=config.timeout
+    )
+    if not info.sha or not info.siblings:
+        raise ValueError("Expected a Hub dataset revision and file listing.")
+    excluded = []
+    for item in info.siblings:
+        if item.lfs is None:
+            continue
+        name = validate_relative_path(item.rfilename, "Hugging Face")
+        path = destination_path(config.destination, name)
+        size = regular_file_size(path, "Hub")
+        if size is None or read_download_metadata(root, name) is not None:
+            continue
+        if size != item.size:
+            raise FileExistsError(
+                f"Unindexed Hub file {path} has {size} bytes, "
+                f"expected {item.size}. Move it aside before downloading."
+            )
+        excluded.append(escape(name))
+    return {"revision": info.sha, "ignore_patterns": excluded or None}
+
+
 def call_snapshot(
     config: DownloadConfig,
     dry_run: bool,
-    snapshot_fn: SnapshotFunction,
+    snapshot_fn: SnapshotFunction | None,
 ) -> str | list[Any]:
     """Invoke one Hugging Face snapshot operation.
 
@@ -301,8 +351,8 @@ def call_snapshot(
         Active downloader configuration.
     dry_run : bool
         Whether to report pending files without downloading.
-    snapshot_fn : callable
-        Snapshot function, injectable for focused tests.
+    snapshot_fn : callable or None
+        Optional replacement for the Hub client and its metadata lookup.
 
     Returns
     -------
@@ -310,6 +360,10 @@ def call_snapshot(
         Download path or Hugging Face dry-run records.
     """
 
+    options = {}
+    if snapshot_fn is None:
+        options = hub_reuse_options(config)
+        snapshot_fn = snapshot_download
     return snapshot_fn(
         repo_id=config.repo_id,
         repo_type="dataset",
@@ -317,6 +371,7 @@ def call_snapshot(
         endpoint=config.endpoint,
         max_workers=config.max_workers,
         dry_run=dry_run,
+        **options,
     )
 
 
@@ -379,7 +434,7 @@ def reset_download_sessions(
 def download_with_retries(
     config: DownloadConfig,
     dry_run: bool,
-    snapshot_fn: SnapshotFunction = snapshot_download,
+    snapshot_fn: SnapshotFunction | None = None,
     sleep_fn: SleepFunction = time.sleep,
     close_session_fn: CloseSessionFunction = close_session,
     abort_xet_session_fn: AbortXetSessionFunction | None = None,
@@ -579,7 +634,7 @@ def require_download_path(result: str | list[Any]) -> str:
 def verify_download_result(
     config: DownloadConfig,
     result: str | list[Any],
-    snapshot_fn: SnapshotFunction = snapshot_download,
+    snapshot_fn: SnapshotFunction | None = None,
 ) -> None:
     """Verify one downloaded snapshot inside its retry attempt."""
 

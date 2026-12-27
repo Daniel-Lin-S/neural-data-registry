@@ -60,6 +60,19 @@ and exact message in a rolling five-minute window stops that dataset's
 queue. The count spans files and workers in one invocation. Other datasets
 are unaffected. Re-running the command starts a fresh window.
 
+## File checks during downloads
+
+OSF, Zenodo, Figshare, DANDI and ScienceDB reuse completed regular files
+by path and byte count. Dry runs and final checks use the same metadata.
+This skips full disk reads and cannot detect same-size corruption.
+When a provider supplies a checksum, the downloader computes it as bytes
+arrive. Resuming a previous process's `.part` file reads that prefix once
+to restore the digest. Retries in the same process reuse it.
+
+Hugging Face uses Hub metadata where available and size checks for existing
+LFS files without usable local metadata. OpenNeuro uses git-annex presence
+checks.
+
 ## Hugging Face dataset downloads
 
 Install the Hub client and its chunked Xet transport in the download
@@ -186,8 +199,9 @@ transfers and `--retry-attempts 0` for unlimited network retries.
   --dest /ABSOLUTE/SCIENCEDB/DESTINATION
 ```
 
-DANDI supports blob assets and checks file sizes. ScienceDB checks sizes and
-MD5 digests. Both providers are recognized for metadata in `brainctl`.
+DANDI supports blob assets and checks file sizes. ScienceDB checks MD5
+digests during transfer. Both providers are recognized for metadata in
+`brainctl`.
 
 ## Zenodo dataset downloads
 
@@ -200,7 +214,7 @@ Use the same common downloader options with a Zenodo record ID or URL:
   --no-proxy
 ```
 
-Existing files are verified against Zenodo metadata and interrupted transfers
+Existing files are checked by size and interrupted transfers
 resume from sibling `.part` files. `--dry-run`, unlimited retries, and
 Mihomo ranking behave as in the OSF downloader.
 

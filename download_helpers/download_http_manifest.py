@@ -9,6 +9,7 @@ Output
 ------
 Files are streamed into sibling ``.part`` files, resumed with HTTP ranges,
 verified, and atomically renamed beneath the configured destination.
+Published files are checked by type and size without reading their contents.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -149,40 +151,71 @@ def partial_path(destination: Path) -> Path:
     return destination.with_name(f"{destination.name}.part")
 
 
-def calculate_checksum(path: Path, checksum: str) -> str:
-    """Calculate the requested checksum for one regular file."""
+class TransferChecksum:
+    """Track a single file's digest across network retries.
 
-    algorithm = checksum.partition(":")[0]
-    digest = hashlib.new(algorithm)
-    with path.open("rb") as stream:
-        while chunk := stream.read(DOWNLOAD_CHUNK_SIZE):
-            digest.update(chunk)
-    return f"{algorithm}:{digest.hexdigest()}"
+    Parameters
+    ----------
+    checksum : str
+        Provider digest with an algorithm prefix. The digest only covers
+        bytes in the unpublished partial file.
+    """
+
+    def __init__(self, checksum: str) -> None:
+        self.algorithm = checksum.partition(":")[0]
+        self.digest = hashlib.new(self.algorithm)
+        self.length = 0
+
+    def resume(self, path: Path, offset: int) -> None:
+        """Read only a partial prefix missing from the in-memory digest."""
+        if offset == self.length:
+            return
+        self.digest = hashlib.new(self.algorithm)
+        self.length = 0
+        if offset:
+            with path.open("rb") as stream:
+                while chunk := stream.read(DOWNLOAD_CHUNK_SIZE):
+                    self.update(chunk)
+            if self.length != offset:
+                raise FileExistsError(
+                    f"Partial file {path} changed during resume. "
+                    f"Expected {offset} bytes, read {self.length}."
+                )
+
+    def update(self, chunk: bytes) -> None:
+        """Accumulate a chunk saved to the partial file."""
+        self.digest.update(chunk)
+        self.length += len(chunk)
+
+    def value(self) -> str:
+        """Format the digest for comparison with the provider metadata."""
+        return f"{self.algorithm}:{self.digest.hexdigest()}"
+
+
+def regular_file_size(path: Path, role: str) -> int | None:
+    """Return a regular file's size, distinguishing absence from zero bytes."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise FileExistsError(
+            f"expected a regular {role} file, but got {path}."
+        )
+    return metadata.st_size
 
 
 def validate_file(path: Path, record: HTTPFile) -> bool:
-    """Return whether an existing regular file matches its manifest."""
+    """Check published file metadata without reopening the payload."""
 
-    if not path.exists():
+    actual_size = regular_file_size(path, "destination")
+    if actual_size is None:
         return False
-    if path.is_symlink() or not path.is_file():
-        raise FileExistsError(
-            f"expected a regular destination file, but got {path}."
-        )
-    actual_size = path.stat().st_size
     if actual_size != record.size:
         raise FileExistsError(
             f"existing file {path} has {actual_size} bytes; expected "
             f"{record.size}. Move it aside before downloading."
         )
-    if record.checksum is not None:
-        actual_checksum = calculate_checksum(path, record.checksum)
-        if actual_checksum != record.checksum:
-            raise FileExistsError(
-                f"existing file {path} has checksum {actual_checksum}; "
-                f"expected {record.checksum}. Move it aside before "
-                "downloading."
-            )
     return True
 
 
@@ -201,13 +234,18 @@ def write_response_body(
     response: httpx.Response,
     output_path: Path,
     mode: str,
+    checksum: TransferChecksum | None,
 ) -> None:
-    """Stream one HTTP response body to a partial file."""
+    """Update the digest as bytes arrive without a second disk pass."""
 
     with output_path.open(mode) as output:
+        if mode == "wb" and checksum is not None:
+            checksum.resume(output_path, 0)
         for chunk in response.iter_bytes(DOWNLOAD_CHUNK_SIZE):
             if chunk:
                 output.write(chunk)
+                if checksum is not None:
+                    checksum.update(chunk)
 
 
 def download_file_once(
@@ -215,8 +253,9 @@ def download_file_once(
     record: HTTPFile,
     client_factory: ClientFactory,
     provider: str,
+    checksum: TransferChecksum | None = None,
 ) -> Path:
-    """Resume, verify, and atomically publish one manifest file once."""
+    """Resume and publish one file, optionally retaining a retry digest."""
 
     destination = destination_path(
         config.destination,
@@ -226,28 +265,25 @@ def download_file_once(
         return destination
     temporary = partial_path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if temporary.exists() and (
-        temporary.is_symlink() or not temporary.is_file()
-    ):
-        raise FileExistsError(
-            f"expected a regular partial file, but got {temporary}."
-        )
-    offset = temporary.stat().st_size if temporary.exists() else 0
+    partial_size = regular_file_size(temporary, "partial")
+    offset = 0 if partial_size is None else partial_size
     if offset > record.size:
         raise FileExistsError(
             f"partial file {temporary} has {offset} bytes; expected at most "
             f"{record.size}. Move it aside before downloading."
         )
+    if record.checksum is not None:
+        if checksum is None:
+            checksum = TransferChecksum(record.checksum)
+        checksum.resume(temporary, offset)
     if offset == record.size:
-        if record.size == 0 and not temporary.exists():
+        if partial_size is None:
             temporary.touch(exist_ok=False)
-        if record.checksum is not None:
-            actual_checksum = calculate_checksum(temporary, record.checksum)
-            if actual_checksum != record.checksum:
-                raise FileExistsError(
-                    f"partial file {temporary} has checksum "
-                    f"{actual_checksum}; expected {record.checksum}."
-                )
+        if checksum is not None and checksum.value() != record.checksum:
+            raise FileExistsError(
+                f"partial file {temporary} has checksum "
+                f"{checksum.value()}; expected {record.checksum}."
+            )
         os.replace(temporary, destination)
         return destination
 
@@ -262,7 +298,7 @@ def download_file_once(
         if offset and response.status_code == 206:
             validate_content_range(response, offset)
             mode = "ab"
-        write_response_body(response, temporary, mode)
+        write_response_body(response, temporary, mode, checksum)
 
     actual_size = temporary.stat().st_size
     if actual_size != record.size:
@@ -270,14 +306,12 @@ def download_file_once(
             f"incomplete {provider} file {record.relative_path!r}: received "
             f"{actual_size} bytes, expected {record.size}."
         )
-    if record.checksum is not None:
-        actual_checksum = calculate_checksum(temporary, record.checksum)
-        if actual_checksum != record.checksum:
-            raise ValueError(
-                f"checksum mismatch for {provider} file "
-                f"{record.relative_path!r}: expected {record.checksum}, "
-                f"but got {actual_checksum}."
-            )
+    if checksum is not None and checksum.value() != record.checksum:
+        raise ValueError(
+            f"checksum mismatch for {provider} file "
+            f"{record.relative_path!r}: expected {record.checksum}, "
+            f"but got {checksum.value()}."
+        )
     os.replace(temporary, destination)
     return destination
 
@@ -291,6 +325,9 @@ def download_file(
 ) -> Path:
     """Download one file with shared retry and failover behavior."""
 
+    checksum = (
+        TransferChecksum(record.checksum) if record.checksum else None
+    )
     return run_with_retries(
         config,
         f"{provider} file {record.relative_path}",
@@ -299,6 +336,7 @@ def download_file(
             record,
             client_factory,
             provider,
+            checksum,
         ),
         node_manager=node_manager,
         progress_path=partial_path(
@@ -311,14 +349,11 @@ def pending_files(
     config: ManifestDownloadConfig,
     manifest: Iterable[HTTPFile],
 ) -> list[HTTPFile]:
-    """Return manifest files absent or inconsistent with local content."""
+    """Find missing paths and metadata conflicts without reading file data."""
 
     pending = []
     for record in manifest:
         path = destination_path(config.destination, record.relative_path)
-        if not path.exists():
-            pending.append(record)
-            continue
         try:
             complete = validate_file(path, record)
         except FileExistsError:

@@ -388,3 +388,58 @@ def test_invalid_shell_arguments_fail_before_provider(
     result = run_script(*arguments)
     assert result.returncode == 1
     assert error in result.stderr
+
+
+@pytest.mark.parametrize("prefix", [b"", b"ab"])
+def test_manifest_never_rereads_completed_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: bytes
+) -> None:
+    """Reuse published files and keep the digest across range retries."""
+    config = replace(make_config(tmp_path), retry_base_delay=0.001)
+    body = b"abcdef"
+    record = downloader.HTTPFile(
+        "data.bin", len(body), "https://files.zenodo.org/data",
+        f"md5:{hashlib.md5(body).hexdigest()}",
+    )
+    target = Path(config.destination) / record.relative_path
+    target.parent.mkdir()
+    partial = download_http_manifest.partial_path(target)
+    if prefix:
+        partial.write_bytes(prefix)
+    reads: list[int] = []
+    original = Path.open
+
+    def track_open(path: Path, mode: str = "r", **kwargs: Any) -> Any:
+        """Count only payload reads by the downloader."""
+        if "r" in mode and path in (target, partial):
+            reads.append(path.stat().st_size)
+        return original(path, mode, **kwargs)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Truncate the first response, then serve the remainder."""
+        start = partial.stat().st_size if partial.exists() else 0
+        stop = 4 if start < 4 else len(body)
+        if start == 0:
+            return httpx.Response(200, content=body[:stop])
+        assert request.headers["Range"] == f"bytes={start}-"
+        return httpx.Response(
+            206, content=body[start:stop],
+            headers={"Content-Range": f"bytes {start}-5/6"},
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", track_open)
+        factory = client_factory(handler)
+        download_http_manifest.download_file(
+            config, record, None, factory, "Zenodo"
+        )
+        assert download_http_manifest.pending_files(config, [record]) == []
+        download_http_manifest.print_dry_run_summary(config, [record])
+        download_http_manifest.download_manifest(
+            config, [record], None, factory, "Zenodo"
+        )
+        assert download_http_manifest.download_file_once(
+            config, record, factory, "Zenodo"
+        ) == target
+    assert reads == ([len(prefix)] if prefix else [])
+    assert target.read_bytes() == body

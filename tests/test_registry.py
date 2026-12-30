@@ -532,6 +532,7 @@ def test_caller_scoped_managed_ingestion_stages_only_submitted_source(
 ) -> None:
     """Use caller staging and keep the service away from the original path."""
     config = _caller_scoped_config(tmp_path)
+    config.storage_roots = str(tmp_path / "additional")
     source = mock_dataset(
         tmp_path / "data2",
         f"submitted-{storage_mode.value}",
@@ -569,6 +570,7 @@ def test_caller_scoped_managed_ingestion_stages_only_submitted_source(
 
     assert warning is None
     assert len(measured_paths) == 1
+    assert config.incoming_dir == tmp_path / "additional" / "incoming"
     assert measured_paths[0].is_relative_to(config.incoming_dir)
     assert Path(item.storage_path).is_relative_to(config.datasets_dir)
     assert Path(item.storage_path, "meg.fif").is_file()
@@ -589,7 +591,9 @@ def test_caller_scoped_staging_failure_preserves_partial_data(
     source = mock_dataset(tmp_path / "data", "failed-copy")
     _mock_caller_scoped_identities(monkeypatch)
 
-    def fail_after_partial_copy(source_path: Path, destination: Path) -> None:
+    def fail_after_partial_copy(
+        source_path: Path, destination: Path, **kwargs: object
+    ) -> None:
         destination.mkdir()
         (destination / "partial.bin").write_bytes(b"partial")
         raise PermissionError(f"cannot finish reading {source_path}")
@@ -720,7 +724,10 @@ def test_protected_installer_never_traverses_source_roots() -> None:
     assert "setfacl" not in installer
     assert "readonly INCOMING_MODE=0711" in installer
     assert "readonly DATASETS_ROOT_MODE=0755" in installer
-    assert '"$NDR_DATA_ROOT/datasets"' in installer
+    assert '"$payload_root/datasets"' in installer
+    for template in (helper, command_helper):
+        assert "NDR_STORAGE_ROOTS=@STORAGE_ROOTS@" in template
+        assert "NDR_STORAGE_MOUNT=@STORAGE_MOUNT@" in template
     assert "NDR_STARTUP_HEALTH_CHECK_ENABLED=false" in helper
     assert "NDR_STARTUP_HEALTH_CHECK_ENABLED=false" in command_helper
     assert "ALL ALL = (root)" in sudoers
@@ -2559,7 +2566,7 @@ def test_directory_size_rejects_unreadable_subdirectories(
     source = tmp_path / "permission-protected"
     source.mkdir()
 
-    def fail_walk(path, *, followlinks, onerror):
+    def fail_walk(path, *, topdown, followlinks, onerror):
         onerror(PermissionError(f"cannot read {path}"))
         return iter(())
 

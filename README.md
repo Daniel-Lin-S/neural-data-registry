@@ -1,7 +1,7 @@
 # Neural Data Registry
 
 `brainctl` is a small control plane for curating and ingesting neuroscience datasets
-under a managed storage root.
+under one or more managed storage roots.
 
 ## Data Root Layout
 
@@ -31,6 +31,33 @@ export NDR_DATABASE_URL=sqlite:////ABSOLUTE/PATH/TO/NEURAL_DATA/registry/registr
 ```
 
 These values can also be placed in a `.env` file in the working directory. For a long-running service, configure them in the service manager or deployment environment. If `NDR_DATABASE_URL` is omitted, the application uses `$NDR_DATA_ROOT/registry/registry.db`.
+
+### Multiple storage volumes
+
+Keep `NDR_DATA_ROOT` and the database URL unchanged. Set the following optional
+values consistently for every writer, including the protected installer
+configuration and any API deployment.
+
+```bash
+export NDR_STORAGE_ROOTS=/VOLUME/REGISTRY:/PREVIOUS/REGISTRY
+export NDR_STORAGE_MOUNT=/VOLUME
+```
+
+The first root in the colon-separated `NDR_STORAGE_ROOTS` list receives all
+new managed copies, moves, downloads, storage transitions and re-registrations.
+It holds `datasets/`, `incoming/` and `quarantine/`. Specify the mount point
+to block writes if that volume is unmounted. No other root takes over.
+Without extra roots, managed writes still go to `NDR_DATA_ROOT`.
+
+One explicit path selects single-volume storage. Multiple paths select
+multiple volumes. The database and logs may live on a separate disk.
+When switching from the default, include the original `NDR_DATA_ROOT` in
+the list if it holds managed datasets. Leave existing files in place.
+One database, manifest
+directory, intake lock and health history serve every volume using recorded
+absolute paths. Changing the write location does not resume partial downloads
+from another volume. References stay at their source paths. Configure
+`NDR_SOURCE_ROOTS` separately to allow protected intake from new locations.
 
 ## Installation
 
@@ -380,7 +407,7 @@ owner or group permissions, or POSIX ACLs. An already-public source owned by
 another user can be registered read-only. If publication needs a permission
 change that the caller cannot make, registration fails before changing the
 tree. Use `--storage-mode move` to relocate `SOURCE` into
-`$NDR_DATA_ROOT/datasets`. Use `--storage-mode copy` to preserve `SOURCE`
+the active `datasets/` directory. Use `--storage-mode copy` to preserve `SOURCE`
 while creating a managed duplicate.
 Before validating or moving `SOURCE`, it rejects a duplicate canonical name or
 source URL/path and reports the existing storage path.

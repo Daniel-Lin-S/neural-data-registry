@@ -53,6 +53,29 @@ for variable_name in "${required_values[@]}"; do
     fi
 done
 
+NDR_STORAGE_ROOTS=${NDR_STORAGE_ROOTS:-}
+NDR_STORAGE_MOUNT=${NDR_STORAGE_MOUNT:-}
+if [[ -n $NDR_STORAGE_ROOTS ]]; then
+    if [[ ! $NDR_STORAGE_ROOTS =~ ^/[^:]+(:/[^:]+)*$ ]]; then
+        echo "Expected colon-separated absolute storage roots" >&2
+        exit 1
+    fi
+fi
+payload_root=${NDR_STORAGE_ROOTS%%:*}
+payload_root=${payload_root:-$NDR_DATA_ROOT}
+if [[ -n $NDR_STORAGE_MOUNT ]]; then
+    if ! mountpoint -q "$NDR_STORAGE_MOUNT" ||
+        [[ $payload_root/ != "$NDR_STORAGE_MOUNT/"* ]]; then
+        echo "Invalid or unavailable mount: $NDR_STORAGE_MOUNT" >&2
+        exit 1
+    fi
+fi
+for path in "$payload_root" "$payload_root"/{datasets,incoming,quarantine}; do
+    if [[ $path != /* || $(realpath -m "$path") != "$path" ]]; then
+        echo "Expected canonical absolute storage path: $path" >&2
+        exit 1
+    fi
+done
 NDR_DATABASE_URL=${NDR_DATABASE_URL:-sqlite:///$NDR_DATA_ROOT/registry/registry.db}
 readonly CLI_PATH="$NDR_RUNTIME_ROOT/venv/bin/brainctl"
 readonly HELPER_DIRECTORY=${NDR_HELPER_PATH%/*}
@@ -78,6 +101,8 @@ render_template() {
     sed \
         -e "s|@CLI_PATH@|$(escape_for_sed "$CLI_PATH")|g" \
         -e "s|@DATA_ROOT@|$(escape_for_sed "$NDR_DATA_ROOT")|g" \
+        -e "s|@STORAGE_ROOTS@|$(escape_for_sed "$NDR_STORAGE_ROOTS")|g" \
+        -e "s|@STORAGE_MOUNT@|$(escape_for_sed "$NDR_STORAGE_MOUNT")|g" \
         -e "s|@DATABASE_URL@|$(escape_for_sed "$NDR_DATABASE_URL")|g" \
         -e "s|@ENV_PATH@|$(escape_for_sed "$ENV_PATH")|g" \
         -e "s|@HELPER_PATH@|$(escape_for_sed "$NDR_HELPER_PATH")|g" \
@@ -139,9 +164,14 @@ visudo -cf "$sudoers_temp"
 
 printf "Installing isolated registry runtime...\n"
 install -d -o root -g root -m 0755 "$NDR_RUNTIME_ROOT"
-python3 -m venv "$NDR_RUNTIME_ROOT/venv"
-"$NDR_RUNTIME_ROOT/venv/bin/pip" install --upgrade pip
-"$NDR_RUNTIME_ROOT/venv/bin/pip" install "$TEMPLATE_DIR/.."
+if [[ -n ${NDR_RUNTIME_WHEEL:-} ]]; then
+    "$NDR_RUNTIME_ROOT/venv/bin/pip" install --no-index --no-deps \
+        --force-reinstall "$NDR_RUNTIME_WHEEL"
+else
+    python3 -m venv "$NDR_RUNTIME_ROOT/venv"
+    "$NDR_RUNTIME_ROOT/venv/bin/pip" install --upgrade pip
+    "$NDR_RUNTIME_ROOT/venv/bin/pip" install "$TEMPLATE_DIR/.."
+fi
 chown -R root:root "$NDR_RUNTIME_ROOT"
 chmod -R go-w "$NDR_RUNTIME_ROOT"
 
@@ -150,11 +180,15 @@ install -d -o "$NDR_SERVICE_USER" -g "$NDR_SERVICE_GROUP" -m 0750 \
     "$NDR_SERVICE_HOME"
 install -d -o "$NDR_SERVICE_USER" -g "$NDR_SERVICE_GROUP" -m 0711 \
     "$NDR_DATA_ROOT"
+if [[ $payload_root != "$NDR_DATA_ROOT" ]]; then
+    install -d -o "$NDR_SERVICE_USER" -g "$NDR_SERVICE_GROUP" -m 0711 \
+        "$payload_root"
+fi
 install -d -o "$NDR_SERVICE_USER" -g "$NDR_SERVICE_GROUP" \
-    -m "$DATASETS_ROOT_MODE" "$NDR_DATA_ROOT/datasets"
-install_managed_directory "$NDR_DATA_ROOT/quarantine"
+    -m "$DATASETS_ROOT_MODE" "$payload_root/datasets"
+install_managed_directory "$payload_root/quarantine"
 install -d -o "$NDR_SERVICE_USER" -g "$NDR_SERVICE_GROUP" \
-    -m "$INCOMING_MODE" "$NDR_DATA_ROOT/incoming"
+    -m "$INCOMING_MODE" "$payload_root/incoming"
 for directory_name in registry logs; do
     protect_control_path "$NDR_DATA_ROOT/$directory_name"
 done

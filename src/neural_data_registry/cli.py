@@ -183,6 +183,7 @@ def query(
         item = matches[0]
     if item.status is not DatasetStatus.UNREGISTERED:
         report = request_health_check(item.id)
+        item.status = report.status
         if report.warning:
             typer.echo(f"Warning: {report.warning}", err=True)
     if field:
@@ -291,7 +292,7 @@ def ingest_local_command(
 
     SOURCE must be a directory. By default, its files remain in place and
     the registry stores a reference path. Use --storage-mode move to relocate
-    files under NDR_DATA_ROOT/datasets. Duplicate names or source URLs are
+    files in the active datasets directory. Duplicate names or source URLs are
     rejected with the existing storage path. The created record is printed as
     JSON.
     """

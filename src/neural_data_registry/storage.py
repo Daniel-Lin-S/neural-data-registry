@@ -34,7 +34,10 @@ class IngestionConflictError(RuntimeError):
     pass
 
 def ensure_layout(config: Settings | None = None) -> None:
-    """Create the registry storage layout if it does not exist.
+    """Initialize shared registry directories and single-volume storage.
+
+    Extra volumes are prepared on demand so reads and lock acquisition
+    remain independent of the current write volume.
 
     Parameters
     ----------
@@ -42,7 +45,43 @@ def ensure_layout(config: Settings | None = None) -> None:
         Registry configuration.
     """
     config = config or get_settings()
-    for path in (config.datasets_dir, config.incoming_dir, config.quarantine_dir, config.registry_dir, config.logs_dir, config.ingestion_lock_dir, config.health_cooldown_dir): path.mkdir(parents=True, exist_ok=True)
+    for path in (
+        config.registry_dir,
+        config.logs_dir,
+        config.ingestion_lock_dir,
+        config.health_cooldown_dir,
+    ):
+        path.mkdir(parents=True, exist_ok=True)
+    if not config.storage_roots and not config.storage_mount:
+        ensure_write_layout(config)
+
+
+def ensure_write_layout(config: Settings) -> None:
+    """Prepare payload directories only on the selected storage volume.
+
+    Parameters
+    ----------
+    config : Settings
+        Registry settings shared by the intake and staging processes.
+
+    Raises
+    ------
+    RuntimeError
+        If the required mount is absent or a directory redirects writes.
+    """
+    if config.storage_mount and not Path(config.storage_mount).is_mount():
+        raise RuntimeError(
+            f"Required storage mount is unavailable: {config.storage_mount}"
+        )
+    for path in (
+        config.datasets_dir,
+        config.incoming_dir,
+        config.quarantine_dir,
+    ):
+        if path.resolve() != path:
+            raise RuntimeError(f"Refusing redirected storage path: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+
 
 def _excluded_subfolder_set(
     excluded_subfolders: tuple[str, ...] | list[str],

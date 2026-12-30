@@ -40,6 +40,7 @@ from neural_data_registry.service import (
 from neural_data_registry.storage import (
     copy_into_managed_storage,
     directory_size,
+    ensure_write_layout,
     ingestion_lock,
     move_into_managed_storage,
     normalize_managed_dataset_access,
@@ -140,6 +141,7 @@ def _stage_source_as_caller(
     service: UnixIdentity,
 ) -> PreparedCallerSource:
     """Stage only the submitted copy or move using caller permissions."""
+    ensure_write_layout(config)
     staging_root = Path(
         tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=config.incoming_dir)
     )

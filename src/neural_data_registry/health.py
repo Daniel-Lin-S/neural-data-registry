@@ -537,6 +537,8 @@ def _complete_datalad_check(
 def _worker_environment(config: Settings) -> dict[str, str]:
     environment = os.environ.copy()
     environment["NDR_DATA_ROOT"] = str(config.data_root)
+    environment["NDR_STORAGE_ROOTS"] = config.storage_roots
+    environment["NDR_STORAGE_MOUNT"] = config.storage_mount
     environment["NDR_DATABASE_URL"] = config.resolved_database_url
     environment["NDR_HEALTH_COMMAND_TIMEOUT_SECONDS"] = str(
         config.health_command_timeout_seconds

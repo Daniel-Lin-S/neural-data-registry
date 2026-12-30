@@ -25,6 +25,7 @@ from neural_data_registry.storage import (
     dataset_destination,
     directory_size,
     ensure_layout,
+    ensure_write_layout,
     ingestion_lock,
     move_into_managed_storage,
     normalize_managed_dataset_access,
@@ -723,6 +724,8 @@ def _ingest_local_locked(
             raise ValueError(
                 f"Local source is not a directory: {request.source}"
             )
+        if request.storage_mode is not StorageMode.REFERENCE:
+            ensure_write_layout(config)
         item = Dataset(
             name=request.name,
             provider=request.provider,
@@ -919,16 +922,19 @@ def validate_privileged_source(
             "Protected ingestion source must be an existing directory: "
             f"{resolved_source}"
         )
-    managed_root = config.data_root.expanduser().resolve()
-    incoming_root = config.incoming_dir.expanduser().resolve()
-    if resolved_source.is_relative_to(incoming_root):
-        return resolved_source
-    if resolved_source.is_relative_to(managed_root):
-        raise ValueError(
-            "Protected ingestion source must not be inside managed storage "
-            "except for its incoming workspace: "
-            f"{managed_root}"
-        )
+    roots = config.managed_roots
+    metadata = config.data_root.expanduser().resolve()
+    for root in (*roots, metadata):
+        if root in roots and root / "incoming" in resolved_source.parents:
+            return resolved_source
+        if (
+            resolved_source.is_relative_to(root)
+            or resolved_source in root.parents
+        ):
+            raise ValueError(
+                "Protected ingestion source must not be inside managed "
+                f"storage except for its incoming workspace: {root}"
+            )
     if any(
         resolved_source.is_relative_to(root)
         for root in config.privileged_source_root_paths
@@ -1024,7 +1030,10 @@ def transition_reference_storage(
                 raise ValueError(
                     f"Referenced dataset path is not an existing directory: {source}"
                 )
-            destination = dataset_destination(item.id, item.name, item.version, config)
+            ensure_write_layout(config)
+            destination = dataset_destination(
+                item.id, item.name, item.version, config
+            )
             job = IngestionJob(
                 dataset_id=item.id,
                 mode=f"storage-transition-{storage_mode.value}",
@@ -1145,8 +1154,7 @@ def unregister_moved_dataset(
             if item.storage_path is None:
                 raise ValueError("Registered dataset has no storage path")
             source = Path(item.storage_path).expanduser().resolve()
-            datasets_root = config.datasets_dir.expanduser().resolve()
-            if not source.is_relative_to(datasets_root):
+            if not config.contains_dataset(source):
                 raise ValueError(
                     "Registered move source is outside managed dataset "
                     f"storage: {source}"
@@ -1303,8 +1311,7 @@ def commit_reregistration(
         if item.storage_path is None:
             raise ValueError("Unregistered dataset has no restored source path")
         source = Path(item.storage_path).expanduser().resolve()
-        datasets_root = config.datasets_dir.expanduser().resolve()
-        if source.is_relative_to(datasets_root):
+        if config.contains_dataset(source):
             raise ValueError(
                 "Unregistered dataset source must be outside managed storage: "
                 f"{source}"
@@ -1318,6 +1325,7 @@ def commit_reregistration(
                 "Prepared re-registration source is not a directory: "
                 f"{prepared_source}"
             )
+        ensure_write_layout(config)
         destination = dataset_destination(
             item.id,
             item.name,
@@ -1511,6 +1519,7 @@ def download(
     with ingestion_lock("registry-intake", config):
         # Repeat the preflight while serialized with all other intake actions.
         _preflight_dataset_identity(name, url, config, name_aliases)
+        ensure_write_layout(config)
         source = config.incoming_dir / (
             f"download-{provider.value}-{safe_component(url.rstrip(chr(47)).split(chr(47))[-1])}-"
             f"{safe_component(resolved_version)}"

@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_PRIVILEGED_SOURCE_ROOTS = ""
@@ -16,7 +16,12 @@ class Settings(BaseSettings):
     Parameters
     ----------
     data_root : pathlib.Path
-        Root directory containing managed storage and the registry database.
+        Registry metadata root and default single-volume storage location.
+    storage_roots : str, optional
+        Colon-separated absolute payload roots, first writable. Defaults
+        to an empty string for single-root operation under data_root.
+    storage_mount : str, optional
+        Required mount for the active root. Empty disables this check.
     database_url : str or None, optional
         SQLAlchemy URL; defaults to SQLite below ``data_root``.
     lock_timeout_seconds : int
@@ -30,6 +35,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="NDR_", extra="ignore")
 
     data_root: Path = Field(description="Root folder for managed dataset platform")
+    storage_roots: str = ""
+    storage_mount: str = ""
     database_url: str | None = Field(
         default=None,
         description="SQLAlchemy database URL. Defaults to sqlite under <data_root>/registry/registry.db",
@@ -74,13 +81,61 @@ class Settings(BaseSettings):
         default=1800,
         description="Timeout for each background DataLad health command",
     )
+
+    @property
+    def managed_roots(self) -> tuple[Path, ...]:
+        """Use only the listed payload roots, or the single-root default."""
+        if not self.storage_roots:
+            return (self.data_root.expanduser().resolve(),)
+        return tuple(
+            Path(path)
+            for path in self.storage_roots.split(SOURCE_ROOT_SEPARATOR)
+        )
+
+    @model_validator(mode="after")
+    def validate_storage(self) -> Settings:
+        """Reject ambiguous roots and mounts unrelated to the write path."""
+        roots = self.managed_roots
+        metadata = self.data_root.expanduser().resolve()
+        if metadata not in roots:
+            roots = (*roots, metadata)
+        for index, root in enumerate(roots):
+            if not root.is_absolute() or root != root.resolve():
+                raise ValueError(
+                    f"Expected an absolute canonical storage root, got {root}"
+                )
+            for other in roots[:index]:
+                if root.is_relative_to(other) or other.is_relative_to(root):
+                    raise ValueError(
+                        f"Managed roots must be disjoint: {root}, {other}"
+                    )
+        if self.storage_mount:
+            mount = Path(self.storage_mount)
+            if not mount.is_absolute() or not roots[0].is_relative_to(mount):
+                raise ValueError(
+                    f"Active root {roots[0]} must be under {mount}"
+                )
+        return self
+
+    @property
+    def write_root(self) -> Path:
+        """Return the only destination for new managed data."""
+        return self.managed_roots[0]
+
+    def contains_dataset(self, path: Path) -> bool:
+        """Check a resolved path against all managed dataset trees."""
+        return any(
+            root / "datasets" in path.parents
+            for root in self.managed_roots
+        )
+
     @property
     def datasets_dir(self) -> Path:
-        return self.data_root / "datasets"
+        return self.write_root / "datasets"
 
     @property
     def incoming_dir(self) -> Path:
-        return self.data_root / "incoming"
+        return self.write_root / "incoming"
 
     @property
     def privileged_source_root_paths(self) -> tuple[Path, ...]:
@@ -100,7 +155,7 @@ class Settings(BaseSettings):
 
     @property
     def quarantine_dir(self) -> Path:
-        return self.data_root / "quarantine"
+        return self.write_root / "quarantine"
 
     @property
     def registry_dir(self) -> Path:

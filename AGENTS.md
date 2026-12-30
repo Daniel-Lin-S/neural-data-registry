@@ -29,7 +29,6 @@ Field update:
 
 For README.md, docstring, and documentations in the codebase, DONT include excessive implementation details for the public interfaces. Details should be written in docstring of the corresponding modules rather than all stacking in a public interface or `README.md`.
 
-
 ## Repository structure
 
 Please place files in dedicated modules. 
@@ -37,3 +36,11 @@ Please place files in dedicated modules.
 NEVER stack flat files under the repository root or a module root. Create appropriate modules or submodules (or subfolders). This applies to download logs as well.
 
 If a root / module has over 10 files, then you may need to examine whether breaking into subfolders is required. (this is not hard limit, there are situations where large number of files are required, e.g., in a data root with dozens of mat files belonging to different recordings, no appropriate partition exists)
+
+## Dataset audit
+
+AVOID unrestricted recursive scan of a file tree, especially those for datasets. As there can be many small files nested slowing down this progress.
+
+## Dataset download
+
+The scripts for individual dataset downloads in `/data2/neural-data-registry/scripts` should be kept local. Shared download configurations and settings for each provider should become a tracked file. 
